@@ -35,6 +35,16 @@ const salarySchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
+    // Year-end cash for unused earned leave, in December's payslip for
+    // departments whose leave is encashed (see utils/leavePolicy.js).
+    leaveEncashment: {
+      type: Number,
+      default: 0,
+    },
+    leaveEncashmentDays: {
+      type: Number,
+      default: 0,
+    },
     deductions: {
       tax: { type: Number, default: 0 },
       pf: { type: Number, default: 0 },
@@ -73,7 +83,11 @@ const salarySchema = new mongoose.Schema(
 // Pre-save calculate gross and net salary
 salarySchema.pre('save', function (next) {
   const totalAllowances =
-    (this.basicSalary || 0) + (this.hra || 0) + (this.allowances || 0) + (this.incentive || 0);
+    (this.basicSalary || 0) +
+    (this.hra || 0) +
+    (this.allowances || 0) +
+    (this.incentive || 0) +
+    (this.leaveEncashment || 0);
   const totalDeductions =
     (this.deductions?.tax || 0) +
     (this.deductions?.pf || 0) +

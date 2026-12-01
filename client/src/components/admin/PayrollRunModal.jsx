@@ -103,13 +103,19 @@ const PayslipBreakdown = ({ p, overridden }) => {
       )}
 
       <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
-        {row('Gross', inr(p.grossSalary - (p.incentive || 0)))}
+        {row('Gross', inr(p.grossSalary - (p.incentive || 0) - (p.leaveEncashment?.amount || 0)))}
         {lop.lopAmount > 0 && row('Loss of pay', `− ${inr(lop.lopAmount)}`, red)}
         {d.pf > 0 && row('PF', `− ${inr(d.pf)}`, red)}
         {d.tax > 0 && row('Professional tax', `− ${inr(d.tax)}`, red)}
         {d.other > 0 && row('Other deductions', `− ${inr(d.other)}`, red)}
         {p.incentive > 0 &&
           row('Incentive', `+ ${inr(p.incentive)}`, 'text-violet-600 dark:text-violet-400')}
+        {p.leaveEncashment?.amount > 0 &&
+          row(
+            'Leave encashment',
+            `${p.leaveEncashment.days} ${plural(p.leaveEncashment.days)} × ${inrExact(p.leaveEncashment.perDayRate)} = + ${inr(p.leaveEncashment.amount)}`,
+            'text-emerald-600 dark:text-emerald-400'
+          )}
         {d.advance > 0 &&
           row('Advance recovered', `− ${inr(d.advance)}`, 'text-amber-600 dark:text-amber-400')}
         {row('Net pay', inr(p.netSalary), 'text-emerald-600 dark:text-emerald-400')}
@@ -219,19 +225,22 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
   const suggestedNet = (p) => p.netBeforeAdvance ?? p.netSalary;
   // Uploaded incentive; the server adds it on top of HR's typed figure too.
   const incentive = (p) => p.incentive || 0;
+  // December's cash for unused earned leave; also added on top of HR's figure.
+  const encashment = (p) => p.leaveEncashment?.amount || 0;
+  const onTop = (p) => incentive(p) + encashment(p);
   // What each row will actually pay: HR's figure replaces the whole payslip,
   // unless it matches the suggestion, in which case the breakdown is kept.
   const finalAdvance = (p) =>
     p.manualPay
-      ? Math.min(advanceOwed(p), enteredAmount(p) + incentive(p))
+      ? Math.min(advanceOwed(p), enteredAmount(p) + onTop(p))
       : p.deductions?.advance || 0;
   const finalNet = (p) =>
-    p.manualPay ? enteredAmount(p) + incentive(p) - finalAdvance(p) : p.netSalary;
+    p.manualPay ? enteredAmount(p) + onTop(p) - finalAdvance(p) : p.netSalary;
   const finalGross = (p) =>
     p.manualPay
       ? enteredAmount(p) === suggestedNet(p)
         ? p.grossSalary
-        : enteredAmount(p) + incentive(p)
+        : enteredAmount(p) + onTop(p)
       : p.grossSalary;
   const finalLop = (p) =>
     p.manualPay && enteredAmount(p) !== suggestedNet(p) ? 0 : p.lop.lopAmount;
@@ -247,10 +256,15 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
         lop: acc.lop + finalLop(p),
         advance: acc.advance + finalAdvance(p),
         incentive: acc.incentive + incentive(p),
+        encashment: acc.encashment + encashment(p),
       }),
-      { gross: 0, net: 0, lop: 0, advance: 0, incentive: 0 }
+      { gross: 0, net: 0, lop: 0, advance: 0, incentive: 0, encashment: 0 }
     );
-  const statCount = 4 + (totals.advance > 0 ? 1 : 0) + (totals.incentive > 0 ? 1 : 0);
+  const statCount =
+    4 +
+    (totals.advance > 0 ? 1 : 0) +
+    (totals.incentive > 0 ? 1 : 0) +
+    (totals.encashment > 0 ? 1 : 0);
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-950/70 backdrop-blur-md flex items-center justify-center p-4 overflow-y-auto">
@@ -323,13 +337,14 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
             {/* Totals */}
             <div
               className={`grid grid-cols-2 gap-3 ${
-                { 4: 'sm:grid-cols-4', 5: 'sm:grid-cols-5', 6: 'sm:grid-cols-6' }[statCount]
+                { 4: 'sm:grid-cols-4', 5: 'sm:grid-cols-5', 6: 'sm:grid-cols-6', 7: 'sm:grid-cols-4' }[statCount]
               }`}
             >
               {[
                 ['Payslips ready', toGenerate, 'text-slate-900 dark:text-white'],
                 ['Total gross', inr(totals.gross), 'text-slate-900 dark:text-white'],
                 totals.incentive > 0 && ['Incentives', `+ ${inr(totals.incentive)}`, 'text-violet-600 dark:text-violet-400'],
+                totals.encashment > 0 && ['Leave encashment', `+ ${inr(totals.encashment)}`, 'text-emerald-600 dark:text-emerald-400'],
                 ['Loss of pay', `− ${inr(totals.lop)}`, 'text-rose-600 dark:text-rose-400'],
                 totals.advance > 0 && ['Advance recovery', `− ${inr(totals.advance)}`, 'text-amber-600 dark:text-amber-400'],
                 ['Total net', inr(totals.net), 'text-emerald-600 dark:text-emerald-400'],
@@ -396,6 +411,12 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                             {p.manualPay && ' (added on top of the amount you enter)'}
                           </div>
                         )}
+                        {encashment(p) > 0 && (
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5">
+                            Leave encashment: {p.leaveEncashment.days} unused earned day(s) × {inr(p.leaveEncashment.perDayRate)} = + {inr(encashment(p))}
+                            {p.manualPay && ' (added on top of the amount you enter)'}
+                          </div>
+                        )}
                         {advanceOwed(p) > 0 && (
                           <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
                             Advance salary: {inr(finalAdvance(p))} recovered this month
@@ -419,10 +440,10 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                               enteredAmount(p) ? '' : 'border-amber-500/60'
                             }`}
                           />
-                          {(finalAdvance(p) > 0 || incentive(p) > 0) && (
+                          {(finalAdvance(p) > 0 || onTop(p) > 0) && (
                             <span className="text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                              {incentive(p) > 0 && (
-                                <span className="text-violet-600 dark:text-violet-400">+ {inr(incentive(p))} </span>
+                              {onTop(p) > 0 && (
+                                <span className="text-violet-600 dark:text-violet-400">+ {inr(onTop(p))} </span>
                               )}
                               {finalAdvance(p) > 0 && (
                                 <span className="text-amber-600 dark:text-amber-400">− {inr(finalAdvance(p))}</span>

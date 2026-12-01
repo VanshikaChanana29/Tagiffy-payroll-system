@@ -16,7 +16,9 @@ const computeSalaryTotals = (data) => {
   const hra = Number(data.hra) || 0;
   const allowances = Number(data.allowances) || 0;
   const incentive = Number(data.incentive) || 0;
-  const grossSalary = basic + hra + allowances + incentive;
+  // Year-end leave encashment, set only by the December payroll run.
+  const leaveEncashment = Number(data.leaveEncashment) || 0;
+  const grossSalary = basic + hra + allowances + incentive + leaveEncashment;
 
   const deductions = data.deductions || {};
   const tax = Number(deductions.tax) || 0;
@@ -285,6 +287,7 @@ const updateSalaryRecord = async (req, res) => {
       hra: salary.hra,
       allowances: salary.allowances,
       incentive: salary.incentive,
+      leaveEncashment: salary.leaveEncashment,
       deductions: salary.deductions,
     });
     salary.grossSalary = grossSalary;

@@ -301,6 +301,8 @@ const LeaveApprovalPage = () => {
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
                             : l.leaveType === 'WFH'
                             ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                            : l.leaveType === 'Casual'
+                            ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25'
                             : 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border border-brand-500/25'
                         }`}
                       >
@@ -309,10 +311,16 @@ const LeaveApprovalPage = () => {
                       {l.leaveType === 'Paid' && (
                         <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
                           {l.userId?.leaveBalance?.paid ?? 0}d of {l.userId?.leaveBalance?.credit ?? 0}d
+                          {l.userId?.leaveBalance?.mode === 'annualEncash' ? ' left this year' : ' left this month'}
+                        </div>
+                      )}
+                      {l.leaveType === 'Casual' && (
+                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
+                          {l.userId?.leaveBalance?.casual ?? 0}d of {l.userId?.leaveBalance?.casualCredit ?? 0}d
                           left this month
                         </div>
                       )}
-                      {l.leaveType === 'Paid' && l.unpaidDays > 0 && (
+                      {(l.leaveType === 'Paid' || l.leaveType === 'Casual') && l.unpaidDays > 0 && (
                         <div className="text-[10px] font-semibold text-amber-600 dark:text-amber-400 mt-0.5">
                           {l.unpaidDays}d unpaid (salary deducted)
                         </div>
@@ -417,13 +425,13 @@ const LeaveApprovalPage = () => {
                   <span>Reason:</span>
                   <span className="text-slate-800 dark:text-slate-200">{selectedLeave.reason}</span>
                 </div>
-                {decisionType === 'Approved' && selectedLeave.leaveType === 'Paid' && (
+                {decisionType === 'Approved' && ['Paid', 'Casual'].includes(selectedLeave.leaveType) && (
                   <div className="text-[11px] text-emerald-600 dark:text-emerald-400 pt-1 border-t border-slate-200 dark:border-slate-800 flex items-center gap-1">
                     <CheckCircle2 className="w-3.5 h-3.5" />
                     <span>
                       {selectedLeave.unpaidDays > 0
-                        ? `${selectedLeave.daysCount - selectedLeave.unpaidDays} day(s) come from Earned leave; the other ${selectedLeave.unpaidDays} exceed the balance and will be deducted from salary.`
-                        : `These ${selectedLeave.daysCount} days are already held from the employee's monthly Earned leave; approving confirms them.`}
+                        ? `${selectedLeave.daysCount - selectedLeave.unpaidDays} day(s) come from ${leaveTitle(selectedLeave.leaveType)}; the other ${selectedLeave.unpaidDays} exceed the balance and will be deducted from salary.`
+                        : `These ${selectedLeave.daysCount} days are already held from the employee's ${leaveTitle(selectedLeave.leaveType)} balance; approving confirms them.`}
                     </span>
                   </div>
                 )}

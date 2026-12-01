@@ -14,6 +14,13 @@ const {
 } = require('./salaryAdvanceController');
 const { getIncentivesByUser } = require('./incentiveController');
 const { resolveOfficeLocationId, officeNameById } = require('../utils/officeLocations');
+const {
+  loadPolicyContext,
+  getEncashableDays,
+  ENCASHMENT_DAY_DIVISOR,
+} = require('../utils/leavePolicy');
+
+const LEAVE_LABELS = { Paid: 'Earned leave', Casual: 'Casual/Sick leave', Sick: 'Sick leave' };
 
 /**
  * Loss-of-pay days for one employee in one month.
@@ -42,7 +49,7 @@ const calculateLopDays = async (
     lopDates.add(dateStr);
     lopReasons.set(dateStr, reason);
   };
-  // Approved earned/sick leave working days the balance covered (no deduction).
+  // Approved earned/casual/sick leave working days the balance covered (no deduction).
   const paidLeaveTaken = [];
 
   // 1. Approved unpaid leave.
@@ -70,15 +77,15 @@ const calculateLopDays = async (
     }
   });
 
-  // 2. Earned leave taken beyond the monthly credit. The leave is approved, but
-  // its excess days (stored per month) are loss of pay; the last working days
-  // of the leave within this month are the ones charged.
+  // 2. Earned or casual leave taken beyond the balance. The leave is approved,
+  // but its excess days (stored per month) are loss of pay; the last working
+  // days of the leave within this month are the ones charged.
   const monthKey = fromStr.slice(0, 7);
   const paidLeaveDates = new Set();
   const paidLeaves = await Leave.find({
     userId: employee._id,
     status: 'Approved',
-    leaveType: { $in: ['Paid', 'Sick'] },
+    leaveType: { $in: ['Paid', 'Casual', 'Sick'] },
     startDate: { $lte: toStr },
     endDate: { $gte: fromStr },
   });
@@ -101,7 +108,7 @@ const calculateLopDays = async (
 
     const excess = (leave.monthlyDays || []).find((m) => m.month === monthKey)?.unpaidDays || 0;
     const cut = Math.max(0, workingDates.length - Math.ceil(excess));
-    const label = leave.leaveType === 'Sick' ? 'Sick leave' : 'Earned leave';
+    const label = LEAVE_LABELS[leave.leaveType] || 'Earned leave';
     workingDates.slice(0, cut).forEach((d) => {
       paidLeaveTaken.push({ date: d, type: label });
     });
@@ -292,6 +299,13 @@ const runPayroll = async (req, res) => {
     const pendingAdvances = await getPendingAdvancesByUser(employees.map((e) => e._id));
     const incentives = await getIncentivesByUser(targetMonth, targetYear);
 
+    // December pays out the unused earned leave of departments that encash it.
+    // A payslip is generated once per employee per month, so it is paid once.
+    const encashableDays =
+      targetMonth === 12
+        ? await getEncashableDays(employees, targetYear, await loadPolicyContext(settings))
+        : new Map();
+
     const toProcess = [];
     const skipped = [];
 
@@ -367,6 +381,20 @@ const runPayroll = async (req, res) => {
         payslip.netSalary = round(payslip.netSalary + payslip.incentive);
       }
 
+      // Year-end leave encashment: unused earned days x (monthly pay / 30),
+      // paid on top like the incentive, including on HR's manual figure.
+      const encashDays = encashableDays.get(employee._id.toString()) || 0;
+      if (encashDays > 0) {
+        const monthlyPay = Number(
+          (salaryForMonth(employee, targetMonth, targetYear) || employee.salary || {}).monthlyGross
+        ) || 0;
+        const perDayRate = round(monthlyPay / ENCASHMENT_DAY_DIVISOR);
+        const amount = Math.round(perDayRate * encashDays);
+        payslip.leaveEncashment = { days: encashDays, perDayRate, amount };
+        payslip.grossSalary = round(payslip.grossSalary + amount);
+        payslip.netSalary = round(payslip.netSalary + amount);
+      }
+
       if (advances.length > 0) {
         const recovery = planAdvanceRecovery(advances, payslip.netSalary);
         payslip.deductions.advance = recovery.total;
@@ -384,8 +412,9 @@ const runPayroll = async (req, res) => {
         lop: round(acc.lop + p.lop.lopAmount),
         advance: round(acc.advance + (p.deductions.advance || 0)),
         incentive: round(acc.incentive + (p.incentive || 0)),
+        leaveEncashment: round(acc.leaveEncashment + (p.leaveEncashment?.amount || 0)),
       }),
-      { gross: 0, net: 0, lop: 0, advance: 0, incentive: 0 }
+      { gross: 0, net: 0, lop: 0, advance: 0, incentive: 0, leaveEncashment: 0 }
     );
 
     if (dryRun) {
@@ -411,6 +440,8 @@ const runPayroll = async (req, res) => {
         hra: payslip.hra,
         allowances: payslip.allowances,
         incentive: payslip.incentive,
+        leaveEncashment: payslip.leaveEncashment?.amount || 0,
+        leaveEncashmentDays: payslip.leaveEncashment?.days || 0,
         deductions: payslip.deductions,
         grossSalary: payslip.grossSalary,
         netSalary: payslip.netSalary,
@@ -425,6 +456,9 @@ const runPayroll = async (req, res) => {
           officeLabel !== 'All offices' ? `Office: ${officeLabel}` : '',
           payslip.incentive > 0
             ? `Incentive: ₹${payslip.incentive.toLocaleString('en-IN')}`
+            : '',
+          payslip.leaveEncashment?.amount > 0
+            ? `Leave encashment: ${payslip.leaveEncashment.days} day(s) × ₹${payslip.leaveEncashment.perDayRate.toLocaleString('en-IN')} = ₹${payslip.leaveEncashment.amount.toLocaleString('en-IN')}`
             : '',
           payslip.deductions.advance > 0
             ? `Advance salary recovered: ₹${payslip.deductions.advance.toLocaleString('en-IN')} (${payslip.advanceRecovery.allocations.map((a) => a.reason).join('; ')})`

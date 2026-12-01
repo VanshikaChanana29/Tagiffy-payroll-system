@@ -1,12 +1,22 @@
 /**
- * Earned leave: each department gets a fixed number of days credited at the
- * start of every month, and whatever is unused lapses at month end. An
- * employee can carry a personal rate that overrides their department's.
+ * Leave balances. Two kinds of leave draw on a balance:
  *
- * Nothing is stored as a running balance. A month's balance is always
- *   credit for that month − earned leave days (pending + approved) in that month
- * so a new month simply starts from the full credit again, approving can never
- * double-deduct, and changing a department's rate takes effect immediately.
+ * Earned leave (stored as 'Paid') is credited at the start of every month at a
+ * rate set per department (or per employee, overriding the department). What
+ * happens to unused days depends on the department's mode:
+ *   - 'monthlyLapse' (default): unused days lapse at month end.
+ *   - 'annualEncash': unused days accumulate through the calendar year, and
+ *     whatever is left at the end of December is paid out as cash in
+ *     December's payroll. January starts again from zero.
+ *
+ * Casual/Sick leave (stored as 'Casual') is credited monthly at the
+ * department's casualPerMonth rate (0 = not offered) and always lapses at
+ * month end. It is never encashed.
+ *
+ * Nothing is stored as a running balance. Balances are always computed from
+ * the credits and the leaves themselves (pending + approved), so a new month or
+ * year simply starts from the credit again, approving can never double-deduct,
+ * cancelling frees days automatically, and a rate change applies at once.
  */
 const { format, parseISO, startOfMonth, endOfMonth, addMonths } = require('date-fns');
 const Leave = require('../models/Leave');
@@ -16,14 +26,28 @@ const { countWorkingDays } = require('./attendanceRules');
 
 const DEFAULT_EARNED_PER_MONTH = 1;
 
+const LEAVE_MODES = ['monthlyLapse', 'annualEncash'];
+const DEFAULT_MODE = 'monthlyLapse';
+
+// Year-end encashment pays this many days' worth of monthly pay per day.
+const ENCASHMENT_DAY_DIVISOR = 30;
+
 // Someone who joins after the 15th starts earning from the following month.
 const JOINING_CUTOFF_DAY = 15;
 
 const monthKey = (date) => format(date, 'yyyy-MM');
 const currentMonthKey = () => monthKey(new Date());
 const monthLabel = (month) => format(parseISO(`${month}-01`), 'MMM yyyy');
+const yearMonths = (year) =>
+  Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, '0')}`);
+// Every month of every calendar year the given months fall in.
+const monthsOfYears = (months) => [
+  ...new Set(months.flatMap((m) => yearMonths(m.slice(0, 4)))),
+];
 
-/** Rates for every department, loaded once per request. */
+const hasRate = (value) => value !== null && value !== undefined;
+
+/** Every department's policy, loaded once per request. */
 const loadPolicyContext = async (settings = null) => {
   const [orgSettings, departments] = await Promise.all([
     settings || OrgSettings.getSettings(),
@@ -32,20 +56,21 @@ const loadPolicyContext = async (settings = null) => {
 
   const defaultRate = orgSettings.leavePolicy?.earnedPerMonth ?? DEFAULT_EARNED_PER_MONTH;
   const deptRates = new Map();
+  const deptCasual = new Map();
+  const deptModes = new Map();
   departments.forEach((d) => {
-    if (d.leavePolicy?.earnedPerMonth !== null && d.leavePolicy?.earnedPerMonth !== undefined) {
-      deptRates.set(d.name, d.leavePolicy.earnedPerMonth);
-    }
+    const p = d.leavePolicy || {};
+    if (hasRate(p.earnedPerMonth)) deptRates.set(d.name, p.earnedPerMonth);
+    if (hasRate(p.casualPerMonth)) deptCasual.set(d.name, p.casualPerMonth);
+    if (LEAVE_MODES.includes(p.mode)) deptModes.set(d.name, p.mode);
   });
 
-  return { defaultRate, deptRates };
+  return { defaultRate, deptRates, deptCasual, deptModes };
 };
 
-const hasRate = (value) => value !== null && value !== undefined;
-
 /**
- * Where a user's monthly rate comes from: their own override, else their
- * department's rate, else the company default.
+ * Where a user's monthly earned rate comes from: their own override, else
+ * their department's rate, else the company default.
  */
 const resolveEarnedRate = (user, ctx) => {
   if (hasRate(user.leavePolicy?.earnedPerMonth)) {
@@ -58,10 +83,13 @@ const resolveEarnedRate = (user, ctx) => {
 };
 
 const earnedPerMonthFor = (user, ctx) => resolveEarnedRate(user, ctx).rate;
+const casualPerMonthFor = (user, ctx) => ctx.deptCasual.get(user.department) || 0;
+// The mode follows the employee's current department for the whole year.
+const leaveModeFor = (user, ctx) => ctx.deptModes.get(user.department) || DEFAULT_MODE;
 
 /** What one employee is credited for one month, honouring their joining date. */
-const creditForMonth = (user, month, ctx) => {
-  const rate = earnedPerMonthFor(user, ctx);
+const creditForMonth = (user, month, ctx, leaveType = 'Paid') => {
+  const rate = leaveType === 'Casual' ? casualPerMonthFor(user, ctx) : earnedPerMonthFor(user, ctx);
   if (!user.joiningDate) return rate;
 
   const joining = new Date(user.joiningDate);
@@ -97,14 +125,14 @@ const leaveDaysByMonth = (leave) =>
     : [{ month: leave.startDate.slice(0, 7), days: leave.daysCount }];
 
 /**
- * Earned leave already taken per user per month, as
+ * Leave of one type already taken per user per month, as
  * Map(userId -> Map(month -> { approved, pending })).
  */
-const getEarnedUsage = async (userIds, months, excludeLeaveId = null) => {
+const getUsage = async (userIds, months, { leaveType = 'Paid', excludeLeaveId = null } = {}) => {
   const sorted = [...months].sort();
   const query = {
     userId: { $in: userIds },
-    leaveType: 'Paid',
+    leaveType,
     status: { $in: ['Pending', 'Approved'] },
     startDate: { $lte: format(endOfMonth(parseISO(`${sorted[sorted.length - 1]}-01`)), 'yyyy-MM-dd') },
     endDate: { $gte: `${sorted[0]}-01` },
@@ -119,7 +147,7 @@ const getEarnedUsage = async (userIds, months, excludeLeaveId = null) => {
     if (!usage.has(uid)) usage.set(uid, new Map());
     const byMonth = usage.get(uid);
 
-    // Days beyond the credit are loss of pay, not earned leave, so they don't
+    // Days beyond the credit are loss of pay, not covered leave, so they don't
     // use up the balance.
     leaveDaysByMonth(leave).forEach(({ month, days, unpaidDays = 0 }) => {
       if (!months.includes(month)) return;
@@ -133,33 +161,117 @@ const getEarnedUsage = async (userIds, months, excludeLeaveId = null) => {
   return usage;
 };
 
+const usageIn = (byMonth, month) => byMonth?.get(month) || { approved: 0, pending: 0 };
+const usedIn = (byMonth, month) => {
+  const e = usageIn(byMonth, month);
+  return e.approved + e.pending;
+};
+
 /**
- * The balance object the app shows. `paid` is what is still available this
- * month; it keeps that name so existing screens read it unchanged.
+ * Days of leave that can still be covered in `month`.
+ *
+ * Lapsing leave: that month's credit less what it has already used.
+ *
+ * Yearly earned leave: credit accrues month by month and nothing may be
+ * borrowed from a later month. Leave in month m can only be covered if, for
+ * every month k from m to December, the leave covered up to k still fits the
+ * credit accrued up to k. So the room left in m is the smallest such margin.
  */
-const buildBalance = (user, month, usage, ctx) => {
-  const credit = creditForMonth(user, month, ctx);
-  const entry = usage.get(user._id.toString())?.get(month) || { approved: 0, pending: 0 };
+const availableIn = (user, month, byMonth, ctx, leaveType) => {
+  if (leaveType === 'Casual' || leaveModeFor(user, ctx) !== 'annualEncash') {
+    return Math.max(0, creditForMonth(user, month, ctx, leaveType) - usedIn(byMonth, month));
+  }
+
+  let cumCredit = 0;
+  let cumUsed = 0;
+  let room = Infinity;
+  yearMonths(month.slice(0, 4)).forEach((k) => {
+    cumCredit += creditForMonth(user, k, ctx, 'Paid');
+    cumUsed += usedIn(byMonth, k);
+    if (k >= month) room = Math.min(room, cumCredit - cumUsed);
+  });
+  return Math.max(0, room);
+};
+
+/**
+ * Earned leave left to pay out for a calendar year: the full year's credit less
+ * the leave it covered. Zero unless the employee's department encashes.
+ */
+const encashableDaysFrom = (user, year, byMonth, ctx) => {
+  if (leaveModeFor(user, ctx) !== 'annualEncash') return 0;
+  const months = yearMonths(year);
+  const credit = months.reduce((sum, m) => sum + creditForMonth(user, m, ctx, 'Paid'), 0);
+  const used = months.reduce((sum, m) => sum + usedIn(byMonth, m), 0);
+  return Math.max(0, credit - used);
+};
+
+/**
+ * The balance object the app shows. `paid` is the earned leave available right
+ * now and `credit` what has been credited for the period (this month, or the
+ * year so far for yearly leave); both keep their names so existing screens
+ * read them unchanged.
+ */
+const buildBalance = (user, month, paidUsage, casualUsage, ctx) => {
+  const uid = user._id.toString();
+  const paidByMonth = paidUsage.get(uid);
+  const casualByMonth = casualUsage.get(uid);
+  const mode = leaveModeFor(user, ctx);
   const { rate, source } = resolveEarnedRate(user, ctx);
+
+  let credit;
+  let used;
+  let pending;
+  if (mode === 'annualEncash') {
+    // Year to date: everything credited so far this year, and every earned day
+    // taken or booked this year (including later months).
+    const months = yearMonths(month.slice(0, 4));
+    credit = months
+      .filter((m) => m <= month)
+      .reduce((sum, m) => sum + creditForMonth(user, m, ctx, 'Paid'), 0);
+    used = months.reduce((sum, m) => sum + usageIn(paidByMonth, m).approved, 0);
+    pending = months.reduce((sum, m) => sum + usageIn(paidByMonth, m).pending, 0);
+  } else {
+    credit = creditForMonth(user, month, ctx, 'Paid');
+    ({ approved: used, pending } = usageIn(paidByMonth, month));
+  }
+
+  const casualEntry = usageIn(casualByMonth, month);
+  const casualCredit = creditForMonth(user, month, ctx, 'Casual');
+
   return {
     month,
+    mode,
     earnedPerMonth: rate,
     rateSource: source,
     credit,
-    used: entry.approved,
-    pending: entry.pending,
-    paid: Math.max(0, credit - entry.approved - entry.pending),
+    used,
+    pending,
+    paid: availableIn(user, month, paidByMonth, ctx, 'Paid'),
+    casualPerMonth: casualPerMonthFor(user, ctx),
+    casualCredit,
+    casualUsed: casualEntry.approved,
+    casualPending: casualEntry.pending,
+    casual: availableIn(user, month, casualByMonth, ctx, 'Casual'),
     sick: 0,
     unpaid: 0,
   };
 };
 
-/** This month's earned leave balance for one user. */
+const loadBalanceUsage = async (userIds, month) => {
+  const months = yearMonths(month.slice(0, 4));
+  const [paidUsage, casualUsage] = await Promise.all([
+    getUsage(userIds, months, { leaveType: 'Paid' }),
+    getUsage(userIds, [month], { leaveType: 'Casual' }),
+  ]);
+  return { paidUsage, casualUsage };
+};
+
+/** This month's leave balance for one user. */
 const getLeaveBalance = async (user, ctx = null) => {
   const policy = ctx || (await loadPolicyContext());
   const month = currentMonthKey();
-  const usage = await getEarnedUsage([user._id], [month]);
-  return buildBalance(user, month, usage, policy);
+  const { paidUsage, casualUsage } = await loadBalanceUsage([user._id], month);
+  return buildBalance(user, month, paidUsage, casualUsage, policy);
 };
 
 /**
@@ -170,45 +282,80 @@ const withLeaveBalances = async (users) => {
   if (!users.length) return [];
   const ctx = await loadPolicyContext();
   const month = currentMonthKey();
-  const usage = await getEarnedUsage(users.map((u) => u._id), [month]);
+  const { paidUsage, casualUsage } = await loadBalanceUsage(users.map((u) => u._id), month);
 
   return users.map((u) => {
     const obj = typeof u.toJSON === 'function' ? u.toJSON() : { ...u };
-    obj.leaveBalance = buildBalance(u, month, usage, ctx);
+    obj.leaveBalance = buildBalance(u, month, paidUsage, casualUsage, ctx);
     return obj;
   });
 };
 
 /**
- * Splits an Earned leave request against each month's remaining credit. Days
- * the credit doesn't cover are not refused: they become unpaid (loss of pay).
- * Returns { monthlyDays, unpaidDays, note } where each month carries its own
- * unpaidDays and `note` explains the excess (null when fully covered). Pass
+ * Splits an Earned or Casual leave request against the balance month by month.
+ * Days the balance doesn't cover are not refused: they become unpaid (loss of
+ * pay). Returns { monthlyDays, unpaidDays, note } where each month carries its
+ * own unpaidDays and `note` explains the excess (null when fully covered). Pass
  * excludeLeaveId when re-allocating a request that is already counted.
  */
-const allocateEarned = async (user, monthlyDays, { excludeLeaveId = null, ctx = null } = {}) => {
+const allocateLeave = async (
+  user,
+  monthlyDays,
+  { leaveType = 'Paid', excludeLeaveId = null, ctx = null } = {}
+) => {
   const policy = ctx || (await loadPolicyContext());
-  const months = monthlyDays.map((m) => m.month);
-  const usage = await getEarnedUsage([user._id], months, excludeLeaveId);
+  const requested = [...monthlyDays].sort((a, b) => a.month.localeCompare(b.month));
+  const months =
+    leaveType === 'Paid' ? monthsOfYears(requested.map((m) => m.month)) : requested.map((m) => m.month);
+  const usage = await getUsage([user._id], months, { leaveType, excludeLeaveId });
+  const uid = user._id.toString();
+  if (!usage.has(uid)) usage.set(uid, new Map());
+  const byMonth = usage.get(uid);
 
   const notes = [];
-  const allocated = monthlyDays.map(({ month, days }) => {
-    const { paid: available } = buildBalance(user, month, usage, policy);
+  const allocated = requested.map(({ month, days }) => {
+    const available = availableIn(user, month, byMonth, policy, leaveType);
     const unpaidDays = Math.max(0, days - available);
     if (unpaidDays > 0) {
       notes.push(`${unpaidDays} of ${days} day(s) in ${monthLabel(month)}`);
     }
+    // Later months of the same request see what this month just used.
+    const entry = usageIn(byMonth, month);
+    byMonth.set(month, { ...entry, pending: entry.pending + (days - unpaidDays) });
     return { month, days, unpaidDays };
   });
 
+  const label = leaveType === 'Casual' ? 'Casual/Sick' : 'Earned';
   const unpaidDays = allocated.reduce((sum, m) => sum + m.unpaidDays, 0);
   return {
     monthlyDays: allocated,
     unpaidDays,
     note: notes.length
-      ? `Earned leave balance is not enough: ${notes.join(', ')} will be unpaid and deducted from salary.`
+      ? `${label} leave balance is not enough: ${notes.join(', ')} will be unpaid and deducted from salary.`
       : null,
   };
+};
+
+// Kept for callers that only deal with earned leave.
+const allocateEarned = (user, monthlyDays, opts = {}) =>
+  allocateLeave(user, monthlyDays, { ...opts, leaveType: 'Paid' });
+
+/**
+ * Year-end encashment for several employees, as Map(userId -> days). Only
+ * employees whose department encashes get an entry.
+ */
+const getEncashableDays = async (users, year, ctx = null) => {
+  const policy = ctx || (await loadPolicyContext());
+  const eligible = users.filter((u) => leaveModeFor(u, policy) === 'annualEncash');
+  const result = new Map();
+  if (!eligible.length) return result;
+
+  const usage = await getUsage(eligible.map((u) => u._id), yearMonths(year), { leaveType: 'Paid' });
+  eligible.forEach((u) => {
+    const uid = u._id.toString();
+    result.set(uid, encashableDaysFrom(u, String(year), usage.get(uid), policy));
+  });
+  return result;
 };
 
 /**
@@ -217,24 +364,61 @@ const allocateEarned = async (user, monthlyDays, { excludeLeaveId = null, ctx = 
  * the next level up".
  * Returns { value } or { error }.
  */
-const parseEarnedPerMonth = (raw, { allowNull = false } = {}) => {
+const parseEarnedPerMonth = (raw, { allowNull = false, label = 'Earned leave per month' } = {}) => {
   if (raw === null || raw === undefined || raw === '') {
-    return allowNull ? { value: null } : { error: 'Earned leave per month is required.' };
+    return allowNull ? { value: null } : { error: `${label} is required.` };
   }
   const value = Number(raw);
   if (!Number.isFinite(value) || value < 0 || value > 31 || !Number.isInteger(value * 2)) {
-    return { error: 'Earned leave per month must be between 0 and 31, in steps of 0.5.' };
+    return { error: `${label} must be between 0 and 31, in steps of 0.5.` };
+  }
+  return { value };
+};
+
+/**
+ * Validates a department's full leave policy from a request body. Only fields
+ * present are returned, so a partial update leaves the rest alone.
+ * Returns { value } or { error }.
+ */
+const parseDepartmentLeavePolicy = (raw = {}) => {
+  const value = {};
+  if (raw.earnedPerMonth !== undefined) {
+    const earned = parseEarnedPerMonth(raw.earnedPerMonth, { allowNull: true });
+    if (earned.error) return { error: earned.error };
+    value.earnedPerMonth = earned.value;
+  }
+  if (raw.casualPerMonth !== undefined) {
+    const casual = parseEarnedPerMonth(raw.casualPerMonth, {
+      allowNull: true,
+      label: 'Casual/Sick leave per month',
+    });
+    if (casual.error) return { error: casual.error };
+    value.casualPerMonth = casual.value;
+  }
+  if (raw.mode !== undefined) {
+    const mode = raw.mode || DEFAULT_MODE;
+    if (!LEAVE_MODES.includes(mode)) {
+      return { error: 'Leave mode must be monthlyLapse or annualEncash.' };
+    }
+    value.mode = mode;
   }
   return { value };
 };
 
 module.exports = {
   DEFAULT_EARNED_PER_MONTH,
+  LEAVE_MODES,
+  ENCASHMENT_DAY_DIVISOR,
   parseEarnedPerMonth,
+  parseDepartmentLeavePolicy,
   loadPolicyContext,
   earnedPerMonthFor,
+  casualPerMonthFor,
+  leaveModeFor,
   splitWorkingDaysByMonth,
   getLeaveBalance,
   withLeaveBalances,
+  allocateLeave,
   allocateEarned,
+  getEncashableDays,
 };

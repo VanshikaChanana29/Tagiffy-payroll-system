@@ -21,6 +21,11 @@ const ApplyLeaveModal = ({ isOpen, onClose, onSuccess, userBalance }) => {
 
   const toast = useToast();
 
+  // Yearly earned leave builds up and is paid out in December; otherwise it
+  // lapses monthly. Casual/Sick is only offered where the department has it.
+  const isYearly = userBalance?.mode === 'annualEncash';
+  const offersCasual = (userBalance?.casualPerMonth ?? 0) > 0;
+
   // Recalculate days count whenever dates change
   useEffect(() => {
     if (startDate && endDate) {
@@ -124,9 +129,26 @@ const ApplyLeaveModal = ({ isOpen, onClose, onSuccess, userBalance }) => {
             >
               <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400">Earned Leave</div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                {userBalance?.paid ?? 0} left this month
+                {userBalance?.paid ?? 0} {isYearly ? 'available' : 'left this month'}
               </div>
             </button>
+
+            {offersCasual && (
+              <button
+                type="button"
+                onClick={() => setLeaveType('Casual')}
+                className={`p-3 rounded-xl border text-left transition-all ${
+                  leaveType === 'Casual'
+                    ? 'bg-violet-50 dark:bg-violet-950/50 border-violet-500 text-slate-900 dark:text-white shadow-sm ring-1 ring-violet-500'
+                    : 'bg-slate-50 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <div className="text-xs font-bold text-violet-600 dark:text-violet-400">Casual / Sick</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  {userBalance?.casual ?? 0} left this month
+                </div>
+              </button>
+            )}
 
             <button
               type="button"
@@ -193,8 +215,17 @@ const ApplyLeaveModal = ({ isOpen, onClose, onSuccess, userBalance }) => {
           {leaveType === 'Paid' && (
             <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-2">
               Only working days are charged. Earned leave is credited on the 1st of each month
-              {userBalance?.earnedPerMonth !== undefined ? ` (${userBalance.earnedPerMonth} days)` : ''} and
-              unused days lapse at month end.
+              {userBalance?.earnedPerMonth !== undefined ? ` (${userBalance.earnedPerMonth} days)` : ''}
+              {isYearly
+                ? '. Unused days build up through the year and are paid out in cash in December. Days beyond your balance are unpaid.'
+                : ' and unused days lapse at month end.'}
+            </p>
+          )}
+          {leaveType === 'Casual' && (
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 -mt-2">
+              Only working days are charged. Casual/Sick leave is credited on the 1st of each month
+              ({userBalance?.casualPerMonth} days) and unused days lapse at month end. Days beyond
+              your balance are unpaid.
             </p>
           )}
           {leaveType === 'WFH' && (

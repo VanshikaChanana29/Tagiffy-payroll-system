@@ -25,6 +25,8 @@ const MyLeavesPage = () => {
   const [selectedStatus, setSelectedStatus] = useState('All');
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
+  // Last December's cash for unused earned leave, when there was any.
+  const [lastEncashment, setLastEncashment] = useState(null);
 
   const toast = useToast();
 
@@ -41,6 +43,7 @@ const MyLeavesPage = () => {
         if (res.data.stats) {
           setStats(res.data.stats);
         }
+        setLastEncashment(res.data.lastEncashment || null);
       }
     } catch (error) {
       toast.error('Failed to load leave history');
@@ -100,6 +103,8 @@ const MyLeavesPage = () => {
 
 
   const todayStr = new Date().toISOString().slice(0, 10);
+  const isYearly = leaveBalance?.mode === 'annualEncash';
+  const offersCasual = (leaveBalance?.casualPerMonth ?? 0) > 0;
 
   const handleCancelLeave = async (leave) => {
     const isApproved = leave.status === 'Approved';
@@ -144,11 +149,11 @@ const MyLeavesPage = () => {
       </div>
 
       {/* Leave Balance Overview Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className={`grid grid-cols-1 sm:grid-cols-2 gap-4 ${offersCasual ? 'lg:grid-cols-4' : 'lg:grid-cols-3'}`}>
         <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm dark:shadow-card flex items-center justify-between transition-colors">
           <div>
             <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider">
-              Earned Leave · This Month
+              Earned Leave · {isYearly ? 'This Year' : 'This Month'}
             </span>
             <div className="text-2xl font-black text-emerald-600 dark:text-emerald-400 mt-1">
               {leaveBalance?.paid || 0} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">days left</span>
@@ -163,6 +168,26 @@ const MyLeavesPage = () => {
           </div>
         </div>
 
+        {offersCasual && (
+          <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm dark:shadow-card flex items-center justify-between transition-colors">
+            <div>
+              <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider">
+                Casual / Sick · This Month
+              </span>
+              <div className="text-2xl font-black text-violet-600 dark:text-violet-400 mt-1">
+                {leaveBalance?.casual ?? 0} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">days left</span>
+              </div>
+              <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
+                {leaveBalance?.casualCredit ?? 0} credited · {leaveBalance?.casualUsed ?? 0} taken
+                {leaveBalance?.casualPending ? ` · ${leaveBalance.casualPending} pending` : ''} · lapses at month end
+              </span>
+            </div>
+            <div className="w-10 h-10 rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400 flex items-center justify-center">
+              <HeartHandshake className="w-5 h-5" />
+            </div>
+          </div>
+        )}
+
         <div className="p-5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm dark:shadow-card flex items-center justify-between transition-colors">
           <div>
             <span className="text-xs text-slate-500 dark:text-slate-400 font-semibold uppercase tracking-wider">
@@ -172,8 +197,15 @@ const MyLeavesPage = () => {
               {leaveBalance?.earnedPerMonth ?? 0} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">days / month</span>
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-              {user?.department ? `${user.department} policy · ` : ''}unused days lapse at month end
+              {user?.department ? `${user.department} policy · ` : ''}
+              {isYearly ? 'unused days paid out in cash in December' : 'unused days lapse at month end'}
             </span>
+            {lastEncashment && (
+              <span className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5 block">
+                {lastEncashment.year} payout: ₹{Number(lastEncashment.amount).toLocaleString('en-IN')} for{' '}
+                {lastEncashment.days} day(s)
+              </span>
+            )}
           </div>
           <div className="w-10 h-10 rounded-xl bg-brand-500/10 text-brand-600 dark:text-brand-400 flex items-center justify-center">
             <HeartHandshake className="w-5 h-5" />
@@ -263,6 +295,8 @@ const MyLeavesPage = () => {
                             ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25'
                             : l.leaveType === 'WFH'
                             ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300 border border-sky-500/25'
+                            : l.leaveType === 'Casual'
+                            ? 'bg-violet-500/15 text-violet-700 dark:text-violet-300 border border-violet-500/25'
                             : 'bg-brand-500/15 text-brand-700 dark:text-brand-300 border border-brand-500/25'
                         }`}
                       >

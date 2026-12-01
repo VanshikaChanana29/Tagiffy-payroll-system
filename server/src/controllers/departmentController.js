@@ -1,6 +1,6 @@
 const Department = require('../models/Department');
 const User = require('../models/User');
-const { parseEarnedPerMonth } = require('../utils/leavePolicy');
+const { parseDepartmentLeavePolicy } = require('../utils/leavePolicy');
 
 // @desc    List all departments
 // @route   GET /api/departments
@@ -33,10 +33,11 @@ const createDepartment = async (req, res) => {
       return res.status(400).json({ success: false, message: 'Department name is required' });
     }
 
-    // Left empty, the department follows the company default leave policy.
-    const earned = parseEarnedPerMonth(leavePolicy?.earnedPerMonth, { allowNull: true });
-    if (earned.error) {
-      return res.status(400).json({ success: false, message: earned.error });
+    // Left empty, the department follows the company default earned rate,
+    // lapses monthly and offers no Casual/Sick leave.
+    const policy = parseDepartmentLeavePolicy(leavePolicy || {});
+    if (policy.error) {
+      return res.status(400).json({ success: false, message: policy.error });
     }
 
     const existing = await Department.findOne({ name: new RegExp(`^${name.trim()}$`, 'i') });
@@ -52,7 +53,11 @@ const createDepartment = async (req, res) => {
       code: code ? code.trim() : '',
       description: description || '',
       headId: headId || null,
-      leavePolicy: { earnedPerMonth: earned.value },
+      leavePolicy: {
+        earnedPerMonth: policy.value.earnedPerMonth ?? null,
+        mode: policy.value.mode || 'monthlyLapse',
+        casualPerMonth: policy.value.casualPerMonth ?? null,
+      },
     });
 
     res.status(201).json({
@@ -101,12 +106,15 @@ const updateDepartment = async (req, res) => {
     if (description !== undefined) department.description = description;
     if (headId !== undefined) department.headId = headId || null;
 
-    // Takes effect at once: balances are computed from the current rate, so this
-    // month's remaining earned leave reflects the new credit immediately.
-    if (leavePolicy?.earnedPerMonth !== undefined) {
-      const { value, error } = parseEarnedPerMonth(leavePolicy.earnedPerMonth, { allowNull: true });
+    // Takes effect at once: balances are computed from the current policy, so
+    // remaining leave reflects the change immediately. Only the fields sent
+    // are changed.
+    if (leavePolicy) {
+      const { value, error } = parseDepartmentLeavePolicy(leavePolicy);
       if (error) return res.status(400).json({ success: false, message: error });
-      department.leavePolicy = { earnedPerMonth: value };
+      Object.entries(value).forEach(([key, v]) => {
+        department.set(`leavePolicy.${key}`, v);
+      });
     }
 
     await department.save();

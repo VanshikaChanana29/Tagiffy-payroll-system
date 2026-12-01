@@ -8,13 +8,15 @@ const leaveSchema = new mongoose.Schema(
       required: true,
     },
     // 'Paid' is Earned Leave (shown as "Earned" in the app), credited monthly per
-    // department. 'Sick' is discontinued and only kept so past records load.
-    // 'WFH' is a Work From Home request: same approval flow as leave, but the
-    // employee is working, so it uses no balance, isn't "On Leave" in
-    // attendance, and payroll ignores it.
+    // department. 'Casual' is Casual/Sick leave, credited monthly in
+    // departments that offer it and lapsing at month end. 'Sick' is
+    // discontinued and only kept so past records load. 'WFH' is a Work From
+    // Home request: same approval flow as leave, but the employee is working,
+    // so it uses no balance, isn't "On Leave" in attendance, and payroll
+    // ignores it.
     leaveType: {
       type: String,
-      enum: ['Paid', 'Sick', 'Unpaid', 'WFH'],
+      enum: ['Paid', 'Casual', 'Sick', 'Unpaid', 'WFH'],
       required: [true, 'Leave type is required'],
     },
     startDate: {

@@ -24,11 +24,24 @@ const departmentSchema = new mongoose.Schema(
       ref: 'User',
       default: null,
     },
-    // Earned leave credited to everyone in this department at the start of each
-    // month. Unused days lapse at month end — nothing carries forward. Null
-    // means "use the company default" (OrgSettings.leavePolicy.earnedPerMonth).
+    // Leave credited to everyone in this department at the start of each month
+    // (see utils/leavePolicy.js).
     leavePolicy: {
+      // Earned leave per month. Null means "use the company default"
+      // (OrgSettings.leavePolicy.earnedPerMonth).
       earnedPerMonth: { type: Number, default: null, min: 0, max: 31 },
+      // What happens to unused earned leave:
+      //   monthlyLapse - it lapses at month end.
+      //   annualEncash - it accumulates through the calendar year and what is
+      //                  left is paid out in December's payroll.
+      mode: {
+        type: String,
+        enum: ['monthlyLapse', 'annualEncash'],
+        default: 'monthlyLapse',
+      },
+      // Casual/Sick leave per month, always lapsing at month end and never
+      // encashed. Null or 0 means the department does not offer it.
+      casualPerMonth: { type: Number, default: null, min: 0, max: 31 },
     },
   },
   {

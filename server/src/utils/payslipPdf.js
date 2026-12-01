@@ -150,6 +150,15 @@ const buildPayslipPdf = (res, { salary, employee, companyName }, pdfOptions = {}
     earnings.push(['Incentive', salary.incentive]);
   }
 
+  // Year-end cash for unused earned leave (December payslips only).
+  if ((Number(salary.leaveEncashment) || 0) > 0) {
+    const days = Number(salary.leaveEncashmentDays) || 0;
+    earnings.push([
+      days ? `Leave Encashment (${days} day${days === 1 ? '' : 's'})` : 'Leave Encashment',
+      salary.leaveEncashment,
+    ]);
+  }
+
   // Only real, explainable reductions appear. A zero line is noise.
   const deductions = [
     ['Loss of Pay', d.unpaidLeaveDeduction],

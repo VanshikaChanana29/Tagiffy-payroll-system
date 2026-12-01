@@ -183,7 +183,8 @@ const EmployeeDashboard = () => {
     fetchDashboardData();
   }, []);
 
-  // Earned leave still available this month (unused days lapse at month end).
+  // Earned leave available now: this month's, or the year's so far where it is
+  // encashed in December.
   const totalLeaveBalance = user?.leaveBalance?.paid || 0;
 
   const getActivityIcon = (type) => {
@@ -259,7 +260,11 @@ const EmployeeDashboard = () => {
               {totalLeaveBalance} <span className="text-xs font-normal text-slate-500 dark:text-slate-400">days</span>
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
-              Earned this month · {user?.leaveBalance?.credit ?? 0} credited
+              {user?.leaveBalance?.mode === 'annualEncash'
+                ? `Earned this year · ${user?.leaveBalance?.credit ?? 0} credited · paid out in Dec`
+                : `Earned this month · ${user?.leaveBalance?.credit ?? 0} credited`}
+              {(user?.leaveBalance?.casualPerMonth ?? 0) > 0 &&
+                ` · ${user.leaveBalance.casual ?? 0} Casual/Sick left`}
             </span>
           </div>
           <div className="w-10 h-10 rounded-xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">

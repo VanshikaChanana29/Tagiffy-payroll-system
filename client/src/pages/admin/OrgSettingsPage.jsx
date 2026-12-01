@@ -22,7 +22,7 @@ const OrgSettingsPage = () => {
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null); // null = create
-  const [form, setForm] = useState({ name: '', code: '', description: '', title: '', department: '', earnedPerMonth: '' });
+  const [form, setForm] = useState({ name: '', code: '', description: '', title: '', department: '', earnedPerMonth: '', leaveMode: 'monthlyLapse', casualPerMonth: '' });
 
   // Earned leave credited monthly to departments without their own policy.
   const [defaultEarned, setDefaultEarned] = useState('');
@@ -59,7 +59,7 @@ const OrgSettingsPage = () => {
 
   const openCreateModal = () => {
     setEditing(null);
-    setForm({ name: '', code: '', description: '', title: '', department: departments[0]?._id || '', earnedPerMonth: '' });
+    setForm({ name: '', code: '', description: '', title: '', department: departments[0]?._id || '', earnedPerMonth: '', leaveMode: 'monthlyLapse', casualPerMonth: '' });
     setShowModal(true);
   };
 
@@ -73,6 +73,8 @@ const OrgSettingsPage = () => {
         title: '',
         department: '',
         earnedPerMonth: item.leavePolicy?.earnedPerMonth ?? '',
+        leaveMode: item.leavePolicy?.mode || 'monthlyLapse',
+        casualPerMonth: item.leavePolicy?.casualPerMonth ?? '',
       });
     } else if (tab === 'pages') {
       setForm({ name: item.name, code: '', description: item.description || '', title: '', department: '', earnedPerMonth: '' });
@@ -91,8 +93,13 @@ const OrgSettingsPage = () => {
           name: form.name,
           code: form.code,
           description: form.description,
-          // Empty means the department follows the company default.
-          leavePolicy: { earnedPerMonth: form.earnedPerMonth === '' ? null : Number(form.earnedPerMonth) },
+          leavePolicy: {
+            // Empty means the department follows the company default.
+            earnedPerMonth: form.earnedPerMonth === '' ? null : Number(form.earnedPerMonth),
+            mode: form.leaveMode,
+            // Empty means no Casual/Sick leave.
+            casualPerMonth: form.casualPerMonth === '' ? null : Number(form.casualPerMonth),
+          },
         };
         const res = editing
           ? await api.put(`/departments/${editing._id}`, payload)
@@ -272,7 +279,7 @@ const OrgSettingsPage = () => {
                 <tr>
                   <th className="px-6 py-4">{tabLabel}</th>
                   {tab === 'departments' && <th className="px-6 py-4">Code</th>}
-                  {tab === 'departments' && <th className="px-6 py-4">Earned Leave / month</th>}
+                  {tab === 'departments' && <th className="px-6 py-4">Leave Policy</th>}
                   {tab === 'designations' && <th className="px-6 py-4">Department</th>}
                   {tab === 'pages' && <th className="px-6 py-4">Creators</th>}
                   <th className="px-6 py-4">Description</th>
@@ -297,6 +304,21 @@ const OrgSettingsPage = () => {
                         ) : (
                           <span className="text-slate-400">Default ({savedDefaultEarned ?? '—'} days)</span>
                         )}
+                        <span className="text-slate-400"> earned / month</span>
+                        <div className="text-[11px] mt-0.5">
+                          {item.leavePolicy?.mode === 'annualEncash' ? (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Yearly · unused paid out in Dec
+                            </span>
+                          ) : (
+                            <span className="text-slate-400">Lapses monthly</span>
+                          )}
+                          {item.leavePolicy?.casualPerMonth > 0 && (
+                            <span className="text-violet-600 dark:text-violet-400 font-semibold">
+                              {' '}· {item.leavePolicy.casualPerMonth} Casual/Sick / month
+                            </span>
+                          )}
+                        </div>
                       </td>
                     )}
                     {tab === 'designations' && (
@@ -407,8 +429,45 @@ const OrgSettingsPage = () => {
                       className="theme-input w-full"
                     />
                     <p className="text-[10px] text-slate-400 mt-1">
-                      Credited to everyone in this department on the 1st of each month. Unused days
-                      lapse at month end. Leave empty to use the company default.
+                      Credited to everyone in this department on the 1st of each month. Leave empty
+                      to use the company default.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Unused Earned Leave
+                    </label>
+                    <select
+                      value={form.leaveMode}
+                      onChange={(e) => setForm({ ...form, leaveMode: e.target.value })}
+                      className="theme-input w-full"
+                    >
+                      <option value="monthlyLapse">Lapses at month end</option>
+                      <option value="annualEncash">Builds up through the year, paid out in December</option>
+                    </select>
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      {form.leaveMode === 'annualEncash'
+                        ? "Unused days carry forward month to month. Whatever is left on 31 Dec is added to December's payslip at monthly pay ÷ 30 per day, and January starts from zero."
+                        : 'Whatever is not used in a month is lost.'}
+                    </p>
+                  </div>
+                  <div>
+                    <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                      Casual / Sick Leave per month
+                    </label>
+                    <input
+                      type="number"
+                      min="0"
+                      max="31"
+                      step="0.5"
+                      value={form.casualPerMonth}
+                      onChange={(e) => setForm({ ...form, casualPerMonth: e.target.value })}
+                      placeholder="None"
+                      className="theme-input w-full"
+                    />
+                    <p className="text-[10px] text-slate-400 mt-1">
+                      A separate balance credited on the 1st of each month. Unused days lapse at
+                      month end and are never paid out. Leave empty if this department has none.
                     </p>
                   </div>
                 </>

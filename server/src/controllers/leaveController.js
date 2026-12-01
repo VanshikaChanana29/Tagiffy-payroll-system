@@ -1,5 +1,6 @@
 const Leave = require('../models/Leave');
 const User = require('../models/User');
+const Salary = require('../models/Salary');
 const OrgSettings = require('../models/OrgSettings');
 const { countWorkingDays } = require('../utils/attendanceRules');
 const { getVisibleUserIds, canManageEmployee } = require('../utils/teamScope');
@@ -10,12 +11,18 @@ const {
   splitWorkingDaysByMonth,
   getLeaveBalance,
   withLeaveBalances,
-  allocateEarned,
+  allocateLeave,
+  loadPolicyContext,
+  casualPerMonthFor,
 } = require('../utils/leavePolicy');
 const { parseISO, isAfter, format } = require('date-fns');
 
-// 'Paid' is stored, but people know it as Earned leave.
-const typeLabel = (leaveType) => (leaveType === 'Paid' ? 'Earned' : leaveType);
+// 'Paid' is stored, but people know it as Earned leave; 'Casual' is Casual/Sick.
+const typeLabel = (leaveType) =>
+  leaveType === 'Paid' ? 'Earned' : leaveType === 'Casual' ? 'Casual/Sick' : leaveType;
+
+// Leave types that draw on a monthly-credited balance.
+const BALANCE_TYPES = ['Paid', 'Casual'];
 
 // How a request reads in messages: "Earned leave", "Unpaid leave", "Work From Home".
 const requestLabel = (leaveType) => (leaveType === 'WFH' ? 'Work From Home' : `${typeLabel(leaveType)} leave`);
@@ -49,10 +56,10 @@ const applyLeave = async (req, res) => {
       });
     }
 
-    if (!['Paid', 'Unpaid', 'WFH'].includes(leaveType)) {
+    if (!['Paid', 'Casual', 'Unpaid', 'WFH'].includes(leaveType)) {
       return res.status(400).json({
         success: false,
-        message: 'Leave type must be Earned, Unpaid or Work From Home. Sick leave is no longer available.',
+        message: 'Leave type must be Earned, Casual/Sick, Unpaid or Work From Home.',
       });
     }
 
@@ -88,9 +95,18 @@ const applyLeave = async (req, res) => {
       return res.status(404).json({ success: false, message: 'User not found' });
     }
 
-    // Earned leave lapses monthly, so each month the request touches is checked
-    // against that month's own credit. Pending requests already hold their days.
-    // Anything beyond the credit is still allowed, as unpaid days.
+    const policyCtx = await loadPolicyContext(settings);
+    if (leaveType === 'Casual' && !casualPerMonthFor(user, policyCtx)) {
+      return res.status(400).json({
+        success: false,
+        message: "Casual/Sick leave isn't part of your department's leave policy.",
+      });
+    }
+
+    // Each month the request touches is checked against the balance for that
+    // month (its own credit, or the year's credit so far for yearly earned
+    // leave). Pending requests already hold their days. Anything beyond the
+    // balance is still allowed, as unpaid days.
     let monthlyDays = splitWorkingDaysByMonth(
       startDate,
       endDate,
@@ -100,8 +116,11 @@ const applyLeave = async (req, res) => {
     );
     let unpaidDays = 0;
     let excessNote = null;
-    if (leaveType === 'Paid') {
-      ({ monthlyDays, unpaidDays, note: excessNote } = await allocateEarned(user, monthlyDays));
+    if (BALANCE_TYPES.includes(leaveType)) {
+      ({ monthlyDays, unpaidDays, note: excessNote } = await allocateLeave(user, monthlyDays, {
+        leaveType,
+        ctx: policyCtx,
+      }));
     }
 
     // Check for overlapping active leaves (Pending or Approved). WFH counts too:
@@ -141,7 +160,7 @@ const applyLeave = async (req, res) => {
       type: 'leave_applied',
       title: isWfh ? 'New Work From Home request' : 'New leave request',
       message: `${user.name} applied for ${daysCount} day(s) of ${requestLabel(leaveType)} (${startDate} to ${endDate})${
-        unpaidDays ? `, ${unpaidDays} of them beyond the Earned balance (unpaid)` : ''
+        unpaidDays ? `, ${unpaidDays} of them beyond the ${typeLabel(leaveType)} balance (unpaid)` : ''
       }.`,
       relatedEntity: { kind: 'Leave', id: newLeave._id },
     });
@@ -186,9 +205,21 @@ const getMyLeaves = async (req, res) => {
       rejected: leaves.filter((l) => l.status === 'Rejected').length,
     };
 
+    // Last year's December payslip carries the year-end encashment, if any.
+    const lastYear = new Date().getFullYear() - 1;
+    const lastPayout = await Salary.findOne({
+      userId,
+      month: 12,
+      year: lastYear,
+      leaveEncashment: { $gt: 0 },
+    }).select('leaveEncashment leaveEncashmentDays');
+
     res.status(200).json({
       success: true,
       leaveBalance: await getLeaveBalance(user),
+      lastEncashment: lastPayout
+        ? { year: lastYear, days: lastPayout.leaveEncashmentDays, amount: lastPayout.leaveEncashment }
+        : null,
       stats,
       leaves,
     });
@@ -344,15 +375,21 @@ const updateLeaveStatus = async (req, res) => {
     }
 
     // Balances are computed from the leaves themselves, so approving or
-    // rejecting only changes status. On approval, re-split earned leave against
-    // the credit as it stands now (other requests may have been approved or
-    // rejected since): days beyond it are approved as unpaid, never refused.
+    // rejecting only changes status. On approval, re-split earned or casual
+    // leave against the balance as it stands now (other requests may have been
+    // approved or rejected since): days beyond it are approved as unpaid, never
+    // refused.
     let excessNote = null;
-    if (status === 'Approved' && previousStatus !== 'Approved' && leave.leaveType === 'Paid') {
+    if (
+      status === 'Approved' &&
+      previousStatus !== 'Approved' &&
+      BALANCE_TYPES.includes(leave.leaveType)
+    ) {
       const monthlyDays = leave.monthlyDays?.length
         ? leave.monthlyDays.map(({ month, days }) => ({ month, days }))
         : [{ month: leave.startDate.slice(0, 7), days: leave.daysCount }];
-      const allocation = await allocateEarned(employee, monthlyDays, {
+      const allocation = await allocateLeave(employee, monthlyDays, {
+        leaveType: leave.leaveType,
         excludeLeaveId: leave._id,
       });
       leave.monthlyDays = allocation.monthlyDays;

@@ -29,6 +29,7 @@ import demoAvatars from '../../utils/avatars';
 import { format } from 'date-fns';
 import { formatHours } from '../../utils/formatHours';
 import Tooltip from '../../components/common/Tooltip';
+import { leaveTitle } from '../../utils/leave';
 import Pagination, { usePagination } from '../../components/common/Pagination';
 import FilterBar from '../../components/common/FilterBar';
 
@@ -749,7 +750,7 @@ const AllAttendancePage = () => {
                       {getStatusBadge(r.status)}
                       {r.status === 'Leave' && r.leaveType && (
                         <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">
-                          {r.leaveType === 'Paid' ? 'Earned' : r.leaveType} leave
+                          {leaveTitle(r.leaveType)}
                         </div>
                       )}
                       {r.status === 'Holiday' && r.holidayName && (
