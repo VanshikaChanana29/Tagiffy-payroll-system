@@ -13,6 +13,7 @@ const {
   recordAdvanceRecovery,
 } = require('./salaryAdvanceController');
 const { getIncentivesByUser } = require('./incentiveController');
+const { resolveOfficeLocationId, officeNameById } = require('../utils/officeLocations');
 
 /**
  * Loss-of-pay days for one employee in one month.
@@ -34,6 +35,15 @@ const calculateLopDays = async (
   const toStr = format(monthEnd, 'yyyy-MM-dd');
 
   const lopDates = new Set();
+  // Why each loss-of-pay date was charged, so HR can see it in the preview.
+  const lopReasons = new Map();
+  const chargeLop = (dateStr, reason) => {
+    if (lopDates.has(dateStr)) return;
+    lopDates.add(dateStr);
+    lopReasons.set(dateStr, reason);
+  };
+  // Approved earned/sick leave working days the balance covered (no deduction).
+  const paidLeaveTaken = [];
 
   // 1. Approved unpaid leave.
   const unpaidLeaves = await Leave.find({
@@ -54,7 +64,7 @@ const calculateLopDays = async (
         dateStr <= toStr &&
         isWorkingDay(cursor, settings, holidayMap, employee.weeklyOffDays)
       ) {
-        lopDates.add(dateStr);
+        chargeLop(dateStr, 'Unpaid leave');
       }
       cursor.setDate(cursor.getDate() + 1);
     }
@@ -90,8 +100,13 @@ const calculateLopDays = async (
     }
 
     const excess = (leave.monthlyDays || []).find((m) => m.month === monthKey)?.unpaidDays || 0;
-    workingDates.slice(Math.max(0, workingDates.length - Math.ceil(excess))).forEach((d) => {
-      lopDates.add(d);
+    const cut = Math.max(0, workingDates.length - Math.ceil(excess));
+    const label = leave.leaveType === 'Sick' ? 'Sick leave' : 'Earned leave';
+    workingDates.slice(0, cut).forEach((d) => {
+      paidLeaveTaken.push({ date: d, type: label });
+    });
+    workingDates.slice(cut).forEach((d) => {
+      chargeLop(d, `${label} beyond balance`);
     });
   });
 
@@ -126,12 +141,17 @@ const calculateLopDays = async (
       if (lopDates.has(dateStr)) return;
       if (recordMap[dateStr]) return;
 
-      lopDates.add(dateStr);
+      chargeLop(dateStr, 'Absent (no attendance)');
       absentDays += 1;
     });
   }
 
-  return { lopDays: lopDates.size, unpaidLeaveDays, absentDays };
+  const lopDetails = [...lopDates]
+    .sort()
+    .map((date) => ({ date, reason: lopReasons.get(date) }));
+  paidLeaveTaken.sort((a, b) => a.date.localeCompare(b.date));
+
+  return { lopDays: lopDates.size, unpaidLeaveDays, absentDays, lopDetails, paidLeaveTaken };
 };
 
 /**
@@ -160,7 +180,7 @@ const buildPayslipForEmployee = async (employee, month, year, settings) => {
   const salary = salaryForMonth(employee, month, year) || {};
   const monthlyGross = Number(salary.monthlyGross) || 0;
 
-  const { lopDays, unpaidLeaveDays, absentDays } = await calculateLopDays(
+  const { lopDays, unpaidLeaveDays, absentDays, lopDetails, paidLeaveTaken } = await calculateLopDays(
     employee,
     monthStart,
     monthEnd,
@@ -213,6 +233,9 @@ const buildPayslipForEmployee = async (employee, month, year, settings) => {
       absentDays,
       dayRate,
       lopAmount,
+      lopDetails,
+      paidLeaveTaken,
+      monthlyGross,
       basis: settings.salaryStructure?.lopBasis || 'calendarDays',
       calendarDays,
       workingDays,
@@ -225,7 +248,15 @@ const buildPayslipForEmployee = async (employee, month, year, settings) => {
 // @access  Private (Admin only)
 const runPayroll = async (req, res) => {
   try {
-    const { month, year, dryRun = true, paymentStatus = 'Pending', amounts = {} } = req.body;
+    const {
+      month,
+      year,
+      dryRun = true,
+      paymentStatus = 'Pending',
+      amounts = {},
+      // '' or 'all' = every office; 'none' = employees with no office; else an office id.
+      officeLocationId = 'all',
+    } = req.body;
 
     const targetMonth = parseInt(month, 10);
     const targetYear = parseInt(year, 10);
@@ -238,7 +269,22 @@ const runPayroll = async (req, res) => {
     }
 
     const settings = await OrgSettings.getSettings();
-    const employees = await User.find({ status: 'Active' }).sort({ name: 1 });
+
+    // Each office (e.g. Noida, Panipat) can be run as its own batch.
+    const employeeQuery = { status: 'Active' };
+    const officeFilter = String(officeLocationId ?? '').trim();
+    let officeLabel = 'All offices';
+    if (officeFilter === 'none') {
+      employeeQuery.officeLocationId = null;
+      officeLabel = 'No office assigned';
+    } else if (officeFilter && officeFilter !== 'all') {
+      const { value, error } = resolveOfficeLocationId(officeFilter, settings);
+      if (error) return res.status(400).json({ success: false, message: error });
+      employeeQuery.officeLocationId = value;
+      officeLabel = officeNameById(settings).get(value.toString()) || 'Office';
+    }
+
+    const employees = await User.find(employeeQuery).sort({ name: 1 });
 
     const existing = await Salary.find({ month: targetMonth, year: targetYear });
     const alreadyPaid = new Set(existing.map((s) => s.userId.toString()));
@@ -346,7 +392,8 @@ const runPayroll = async (req, res) => {
       return res.status(200).json({
         success: true,
         dryRun: true,
-        message: `Preview: ${toProcess.length} payslip(s) ready, ${skipped.length} skipped.`,
+        message: `Preview (${officeLabel}): ${toProcess.length} payslip(s) ready, ${skipped.length} skipped.`,
+        office: officeLabel,
         payslips: toProcess,
         skipped,
         totals,
@@ -375,6 +422,7 @@ const runPayroll = async (req, res) => {
             : payslip.lop.lopDays > 0
               ? `Monthly payroll · ${payslip.lop.lopDays} LOP day(s) deducted`
               : 'Monthly payroll run',
+          officeLabel !== 'All offices' ? `Office: ${officeLabel}` : '',
           payslip.incentive > 0
             ? `Incentive: ₹${payslip.incentive.toLocaleString('en-IN')}`
             : '',
@@ -396,7 +444,8 @@ const runPayroll = async (req, res) => {
     res.status(201).json({
       success: true,
       dryRun: false,
-      message: `Payroll run complete: ${created.length} payslip(s) generated, ${skipped.length} skipped.`,
+      message: `Payroll run complete (${officeLabel}): ${created.length} payslip(s) generated, ${skipped.length} skipped.`,
+      office: officeLabel,
       created: created.length,
       skipped,
       totals,

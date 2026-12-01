@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { PlayCircle, X, AlertTriangle, CheckCircle2, Loader2 } from 'lucide-react';
+import { PlayCircle, X, AlertTriangle, CheckCircle2, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
 import api from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import Tooltip from '../common/Tooltip';
+import useOfficeLocations from '../../hooks/useOfficeLocations';
 
 const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
@@ -10,6 +11,112 @@ const MONTHS = [
 ];
 
 const inr = (n) => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
+// Day rates keep paise so the multiplication shown adds up.
+const inrExact = (n) =>
+  '₹' + (Number(n) || 0).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+const dayLabel = (date) =>
+  new Date(`${date}T00:00:00`).toLocaleDateString('en-IN', {
+    weekday: 'short',
+    day: '2-digit',
+    month: 'short',
+  });
+const plural = (n) => (n === 1 ? 'day' : 'days');
+
+/**
+ * Line-by-line explanation of one payslip: which dates were charged as loss of
+ * pay and why, which leave the balance covered, and how the net is reached.
+ */
+const PayslipBreakdown = ({ p, overridden }) => {
+  const lop = p.lop || {};
+  const details = lop.lopDetails || [];
+  const paidLeave = lop.paidLeaveTaken || [];
+  const d = p.deductions || {};
+  const monthlyGross = lop.monthlyGross ?? p.grossSalary;
+  const basisLabel = lop.basis === 'workingDays' ? 'working days' : 'calendar days';
+  const divisor = lop.basis === 'workingDays' ? lop.workingDays : lop.calendarDays;
+  const red = 'text-rose-600 dark:text-rose-400';
+  const row = (label, value, tone = 'text-slate-700 dark:text-slate-200') => (
+    <div className="flex justify-between gap-3">
+      <span className="text-slate-500 dark:text-slate-400">{label}</span>
+      <span className={`font-semibold ${tone}`}>{value}</span>
+    </div>
+  );
+
+  return (
+    <div className="mx-4 mb-3 p-3 rounded-lg bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 text-[11px] space-y-3">
+      {overridden && (
+        <div className="text-amber-700 dark:text-amber-300">
+          HR entered a final amount for this employee, so the figures below are only what the
+          system suggested.
+        </div>
+      )}
+
+      <div className="space-y-1">
+        {row('Monthly gross', inr(monthlyGross))}
+        {row(
+          'Per-day rate',
+          `${inr(monthlyGross)} ÷ ${divisor} ${basisLabel} = ${inrExact(lop.dayRate)}`
+        )}
+        {row('Working days this month', lop.workingDays)}
+      </div>
+
+      <div>
+        <div className="font-bold text-slate-700 dark:text-slate-200 mb-1">
+          Loss of pay ({lop.lopDays || 0} {plural(lop.lopDays)})
+        </div>
+        {details.length === 0 ? (
+          <div className="text-slate-500 dark:text-slate-400">No days deducted.</div>
+        ) : (
+          <table className="w-full">
+            <tbody>
+              {details.map((x) => (
+                <tr key={x.date} className="border-t border-slate-200/70 dark:border-slate-800">
+                  <td className="py-1 pr-2 text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                    {dayLabel(x.date)}
+                  </td>
+                  <td className="py-1 pr-2 text-slate-500 dark:text-slate-400">{x.reason}</td>
+                  <td className={`py-1 text-right whitespace-nowrap ${red}`}>
+                    − {inrExact(lop.dayRate)}
+                  </td>
+                </tr>
+              ))}
+              <tr className="border-t border-slate-300 dark:border-slate-700 font-bold">
+                <td className="py-1 pr-2" colSpan={2}>
+                  {lop.lopDays} × {inrExact(lop.dayRate)}
+                </td>
+                <td className={`py-1 text-right ${red}`}>− {inr(lop.lopAmount)}</td>
+              </tr>
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {paidLeave.length > 0 && (
+        <div>
+          <div className="font-bold text-slate-700 dark:text-slate-200 mb-1">
+            Paid leave used, no deduction ({paidLeave.length} {plural(paidLeave.length)})
+          </div>
+          <div className="text-slate-500 dark:text-slate-400">
+            {paidLeave.map((x) => `${dayLabel(x.date)} (${x.type})`).join(', ')}
+          </div>
+        </div>
+      )}
+
+      <div className="space-y-1 pt-2 border-t border-slate-200 dark:border-slate-800">
+        {row('Gross', inr(p.grossSalary - (p.incentive || 0)))}
+        {lop.lopAmount > 0 && row('Loss of pay', `− ${inr(lop.lopAmount)}`, red)}
+        {d.pf > 0 && row('PF', `− ${inr(d.pf)}`, red)}
+        {d.tax > 0 && row('Professional tax', `− ${inr(d.tax)}`, red)}
+        {d.other > 0 && row('Other deductions', `− ${inr(d.other)}`, red)}
+        {p.incentive > 0 &&
+          row('Incentive', `+ ${inr(p.incentive)}`, 'text-violet-600 dark:text-violet-400')}
+        {d.advance > 0 &&
+          row('Advance recovered', `− ${inr(d.advance)}`, 'text-amber-600 dark:text-amber-400')}
+        {row('Net pay', inr(p.netSalary), 'text-emerald-600 dark:text-emerald-400')}
+      </div>
+    </div>
+  );
+};
 
 /**
  * Runs payroll for a whole month in one action.
@@ -24,11 +131,34 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
   const [committing, setCommitting] = useState(false);
   // HR-entered pay for attendance-exempt employees, keyed by userId.
   const [amounts, setAmounts] = useState({});
+  // userIds whose breakdown is open.
+  const [expanded, setExpanded] = useState(() => new Set());
+  const toggleExpanded = (id) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  // Each office (Noida, Panipat, ...) can be previewed and generated separately.
+  const officeLocations = useOfficeLocations();
+  const [office, setOffice] = useState('all');
+  const officeName =
+    office === 'all'
+      ? 'All offices'
+      : office === 'none'
+        ? 'No office assigned'
+        : officeLocations.find((o) => o._id === office)?.name || 'Office';
 
   const loadPreview = async () => {
     try {
       setLoading(true);
-      const res = await api.post('/payroll/run', { month, year, dryRun: true });
+      const res = await api.post('/payroll/run', {
+        month,
+        year,
+        dryRun: true,
+        officeLocationId: office,
+      });
       if (res.data.success) {
         setPreview(res.data);
         // Pre-fill with their fixed salary (less unpaid leave) when they have one.
@@ -52,12 +182,18 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
   React.useEffect(() => {
     loadPreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [month, year]);
+  }, [month, year, office]);
 
   const handleCommit = async () => {
     try {
       setCommitting(true);
-      const res = await api.post('/payroll/run', { month, year, dryRun: false, amounts });
+      const res = await api.post('/payroll/run', {
+        month,
+        year,
+        dryRun: false,
+        amounts,
+        officeLocationId: office,
+      });
       if (res.data.success) {
         toast.success(res.data.message);
         onComplete?.();
@@ -127,6 +263,9 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
             <div>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">
                 Run Payroll — {MONTHS[month - 1]} {year}
+                {office !== 'all' && (
+                  <span className="text-emerald-600 dark:text-emerald-400"> · {officeName}</span>
+                )}
               </h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Preview first. Nothing is saved until you confirm.
@@ -144,6 +283,35 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
             </button>
           </Tooltip>
         </div>
+
+        {officeLocations.length > 0 && (
+          <div className="flex items-center gap-3">
+            <label
+              htmlFor="payroll-office"
+              className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400"
+            >
+              Office
+            </label>
+            <select
+              id="payroll-office"
+              value={office}
+              onChange={(e) => setOffice(e.target.value)}
+              disabled={loading || committing}
+              className="theme-input w-56"
+            >
+              <option value="all">All offices</option>
+              {officeLocations.map((o) => (
+                <option key={o._id} value={o._id}>
+                  {o.name}
+                </option>
+              ))}
+              <option value="none">No office assigned</option>
+            </select>
+            <span className="text-[10px] text-slate-400">
+              Run each office separately; employees already paid this month are skipped.
+            </span>
+          </div>
+        )}
 
         {loading ? (
           <div className="p-10 text-center text-slate-400 text-xs flex items-center justify-center gap-2">
@@ -184,12 +352,10 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                 <div className="px-4 py-2 bg-slate-50 dark:bg-slate-950/60 text-[11px] font-bold text-slate-600 dark:text-slate-300 border-b border-slate-200 dark:border-slate-800">
                   Will be generated ({ready.length})
                 </div>
-                <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                <div className="max-h-[28rem] overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
                   {ready.map((p) => (
-                    <div
-                      key={p.userId}
-                      className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs"
-                    >
+                    <div key={p.userId}>
+                    <div className="px-4 py-2.5 flex items-center justify-between gap-3 text-xs">
                       <div className="min-w-0">
                         <div className="font-bold text-slate-900 dark:text-white truncate">
                           {p.employeeName}
@@ -197,6 +363,19 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                             {p.employeeId}
                           </span>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => toggleExpanded(p.userId)}
+                          aria-expanded={expanded.has(p.userId)}
+                          className="mt-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-400 hover:underline flex items-center gap-0.5"
+                        >
+                          {expanded.has(p.userId) ? (
+                            <ChevronDown className="w-3 h-3" />
+                          ) : (
+                            <ChevronRight className="w-3 h-3" />
+                          )}
+                          {expanded.has(p.userId) ? 'Hide breakdown' : 'View breakdown'}
+                        </button>
                         {p.manualPay && (
                           <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
                             Attendance not tracked · enter this month's pay
@@ -270,6 +449,13 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                       </div>
                       )}
                     </div>
+                    {expanded.has(p.userId) && (
+                      <PayslipBreakdown
+                        p={p}
+                        overridden={p.manualPay && enteredAmount(p) !== suggestedNet(p)}
+                      />
+                    )}
+                    </div>
                   ))}
                 </div>
               </div>
@@ -307,7 +493,8 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
 
             {ready.length === 0 && (
               <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                Nothing to generate for {MONTHS[month - 1]} {year}.
+                Nothing to generate for {MONTHS[month - 1]} {year}
+                {office !== 'all' ? ` in ${officeName}` : ''}.
               </div>
             )}
 
@@ -326,7 +513,9 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                 className="px-6 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle2 className="w-4 h-4" />
-                {committing ? 'Generating...' : `Generate ${toGenerate} payslip(s)`}
+                {committing
+                  ? 'Generating...'
+                  : `Generate ${toGenerate} payslip(s)${office !== 'all' ? ` · ${officeName}` : ''}`}
               </button>
             </div>
           </>
