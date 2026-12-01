@@ -309,6 +309,24 @@ const runPayroll = async (req, res) => {
     const toProcess = [];
     const skipped = [];
 
+    // Each payslip needs several database round-trips (holidays, leave,
+    // attendance). Done one employee at a time the preview took minutes, so
+    // build them in parallel batches up front; the loop below only reads them.
+    const PARALLEL_BATCH = 10;
+    const toBuild = employees.filter(
+      (e) =>
+        !alreadyPaid.has(e._id.toString()) &&
+        (e.attendanceExempt || salaryForMonth(e, targetMonth, targetYear))
+    );
+    const builtPayslips = new Map();
+    for (let i = 0; i < toBuild.length; i += PARALLEL_BATCH) {
+      const batch = toBuild.slice(i, i + PARALLEL_BATCH);
+      const results = await Promise.all(
+        batch.map((e) => buildPayslipForEmployee(e, targetMonth, targetYear, settings))
+      );
+      batch.forEach((e, j) => builtPayslips.set(e._id.toString(), results[j]));
+    }
+
     for (const employee of employees) {
       if (alreadyPaid.has(employee._id.toString())) {
         skipped.push({
@@ -334,7 +352,7 @@ const runPayroll = async (req, res) => {
         continue;
       }
 
-      const payslip = await buildPayslipForEmployee(employee, targetMonth, targetYear, settings);
+      const payslip = builtPayslips.get(employee._id.toString());
 
       if (payslip.manualPay) {
         const entered = Number(amounts?.[employee._id.toString()]);
