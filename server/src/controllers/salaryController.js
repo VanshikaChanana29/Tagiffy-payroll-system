@@ -16,7 +16,7 @@ const computeSalaryTotals = (data) => {
   const hra = Number(data.hra) || 0;
   const allowances = Number(data.allowances) || 0;
   const incentive = Number(data.incentive) || 0;
-  // Year-end leave encashment, set only by the December payroll run.
+  // Cash for unused earned leave, set only by the payroll run.
   const leaveEncashment = Number(data.leaveEncashment) || 0;
   const grossSalary = basic + hra + allowances + incentive + leaveEncashment;
 

@@ -8,3 +8,10 @@ export const leaveTypeLabel = (leaveType) => LABELS[leaveType] || leaveType;
 // Full display name of a request: "Earned Leave", "Unpaid Leave", "Work From Home".
 export const leaveTitle = (leaveType) =>
   leaveType === 'WFH' ? 'Work From Home' : `${leaveTypeLabel(leaveType)} Leave`;
+
+// What happens to unused earned leave, by the balance's mode.
+export const unusedLeaveNote = (mode) => {
+  if (mode === 'annualEncash') return 'unused days paid out in cash in December';
+  if (mode === 'monthlyEncash') return "unused days paid out in that month's salary";
+  return 'unused days lapse at month end';
+};

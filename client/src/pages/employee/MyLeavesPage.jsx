@@ -14,7 +14,7 @@ import ApplyLeaveModal from '../../components/leave/ApplyLeaveModal';
 import api from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import { useAuth } from '../../context/AuthContext';
-import { leaveTitle } from '../../utils/leave';
+import { leaveTitle, unusedLeaveNote } from '../../utils/leave';
 
 const MyLeavesPage = () => {
   const { user, updateUser } = useAuth();
@@ -198,7 +198,7 @@ const MyLeavesPage = () => {
             </div>
             <span className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 block">
               {user?.department ? `${user.department} policy · ` : ''}
-              {isYearly ? 'unused days paid out in cash in December' : 'unused days lapse at month end'}
+              {unusedLeaveNote(leaveBalance?.mode)}
             </span>
             {lastEncashment && (
               <span className="text-[11px] text-emerald-600 dark:text-emerald-400 mt-0.5 block">

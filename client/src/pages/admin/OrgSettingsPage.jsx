@@ -22,7 +22,7 @@ const OrgSettingsPage = () => {
 
   const [showModal, setShowModal] = useState(false);
   const [editing, setEditing] = useState(null); // null = create
-  const [form, setForm] = useState({ name: '', code: '', description: '', title: '', department: '', earnedPerMonth: '', leaveMode: 'monthlyLapse', casualPerMonth: '' });
+  const [form, setForm] = useState({ name: '', code: '', description: '', title: '', department: '', earnedPerMonth: '', leaveMode: 'monthlyLapse', encashFrom: '', casualPerMonth: '' });
 
   // Earned leave credited monthly to departments without their own policy.
   const [defaultEarned, setDefaultEarned] = useState('');
@@ -59,7 +59,7 @@ const OrgSettingsPage = () => {
 
   const openCreateModal = () => {
     setEditing(null);
-    setForm({ name: '', code: '', description: '', title: '', department: departments[0]?._id || '', earnedPerMonth: '', leaveMode: 'monthlyLapse', casualPerMonth: '' });
+    setForm({ name: '', code: '', description: '', title: '', department: departments[0]?._id || '', earnedPerMonth: '', leaveMode: 'monthlyLapse', encashFrom: '', casualPerMonth: '' });
     setShowModal(true);
   };
 
@@ -74,6 +74,7 @@ const OrgSettingsPage = () => {
         department: '',
         earnedPerMonth: item.leavePolicy?.earnedPerMonth ?? '',
         leaveMode: item.leavePolicy?.mode || 'monthlyLapse',
+        encashFrom: item.leavePolicy?.encashFrom || '',
         casualPerMonth: item.leavePolicy?.casualPerMonth ?? '',
       });
     } else if (tab === 'pages') {
@@ -97,6 +98,8 @@ const OrgSettingsPage = () => {
             // Empty means the department follows the company default.
             earnedPerMonth: form.earnedPerMonth === '' ? null : Number(form.earnedPerMonth),
             mode: form.leaveMode,
+            // Only monthly payout has a start month.
+            encashFrom: form.leaveMode === 'monthlyEncash' ? form.encashFrom : null,
             // Empty means no Casual/Sick leave.
             casualPerMonth: form.casualPerMonth === '' ? null : Number(form.casualPerMonth),
           },
@@ -230,8 +233,8 @@ const OrgSettingsPage = () => {
               Default Earned Leave per month
             </h4>
             <p className="text-slate-500 dark:text-slate-400">
-              Credited on the 1st of every month to departments that don&apos;t set their own. Unused
-              days lapse at month end and do not carry forward.
+              Credited on the 1st of every month to departments that don&apos;t set their own. What
+              happens to unused days is set on each department.
             </p>
           </div>
           <div className="flex items-center gap-2">
@@ -309,6 +312,10 @@ const OrgSettingsPage = () => {
                           {item.leavePolicy?.mode === 'annualEncash' ? (
                             <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
                               Yearly · unused paid out in Dec
+                            </span>
+                          ) : item.leavePolicy?.mode === 'monthlyEncash' ? (
+                            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                              Unused paid out monthly · from {item.leavePolicy.encashFrom}
                             </span>
                           ) : (
                             <span className="text-slate-400">Lapses monthly</span>
@@ -444,13 +451,35 @@ const OrgSettingsPage = () => {
                     >
                       <option value="monthlyLapse">Lapses at month end</option>
                       <option value="annualEncash">Builds up through the year, paid out in December</option>
+                      <option value="monthlyEncash">Paid out every month</option>
                     </select>
                     <p className="text-[10px] text-slate-400 mt-1">
                       {form.leaveMode === 'annualEncash'
                         ? "Unused days carry forward month to month. Whatever is left on 31 Dec is added to December's payslip at monthly pay ÷ 30 per day, and January starts from zero."
-                        : 'Whatever is not used in a month is lost.'}
+                        : form.leaveMode === 'monthlyEncash'
+                          ? "Nothing carries forward. Each month's unused days are added to that month's payslip at monthly pay ÷ 30 per day. Run payroll after the month ends, so leave taken in the last days is counted."
+                          : 'Whatever is not used in a month is lost.'}
                     </p>
                   </div>
+                  {form.leaveMode === 'monthlyEncash' && (
+                    <div>
+                      <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                        Pay out from month *
+                      </label>
+                      <input
+                        type="month"
+                        required
+                        pattern="[0-9]{4}-(0[1-9]|1[0-2])"
+                        placeholder="YYYY-MM"
+                        value={form.encashFrom}
+                        onChange={(e) => setForm({ ...form, encashFrom: e.target.value })}
+                        className="theme-input w-full"
+                      />
+                      <p className="text-[10px] text-slate-400 mt-1">
+                        Unused days from earlier months are not paid.
+                      </p>
+                    </div>
+                  )}
                   <div>
                     <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">
                       Casual / Sick Leave per month

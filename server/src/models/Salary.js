@@ -35,8 +35,8 @@ const salarySchema = new mongoose.Schema(
       type: Number,
       default: 0,
     },
-    // Year-end cash for unused earned leave, in December's payslip for
-    // departments whose leave is encashed (see utils/leavePolicy.js).
+    // Cash for unused earned leave, paid monthly or in December depending on the
+    // department's policy (see utils/leavePolicy.js).
     leaveEncashment: {
       type: Number,
       default: 0,

@@ -8,6 +8,9 @@
  *   - 'annualEncash': unused days accumulate through the calendar year, and
  *     whatever is left at the end of December is paid out as cash in
  *     December's payroll. January starts again from zero.
+ *   - 'monthlyEncash': nothing carries forward, and each month's unused days
+ *     are paid out as cash in that month's payroll. Months before the
+ *     department's encashFrom lapse as usual.
  *
  * Casual/Sick leave (stored as 'Casual') is credited monthly at the
  * department's casualPerMonth rate (0 = not offered) and always lapses at
@@ -26,10 +29,10 @@ const { countWorkingDays } = require('./attendanceRules');
 
 const DEFAULT_EARNED_PER_MONTH = 1;
 
-const LEAVE_MODES = ['monthlyLapse', 'annualEncash'];
+const LEAVE_MODES = ['monthlyLapse', 'annualEncash', 'monthlyEncash'];
 const DEFAULT_MODE = 'monthlyLapse';
 
-// Year-end encashment pays this many days' worth of monthly pay per day.
+// An encashed day of leave pays monthly pay divided by this.
 const ENCASHMENT_DAY_DIVISOR = 30;
 
 // Someone who joins after the 15th starts earning from the following month.
@@ -58,14 +61,16 @@ const loadPolicyContext = async (settings = null) => {
   const deptRates = new Map();
   const deptCasual = new Map();
   const deptModes = new Map();
+  const deptEncashFrom = new Map();
   departments.forEach((d) => {
     const p = d.leavePolicy || {};
     if (hasRate(p.earnedPerMonth)) deptRates.set(d.name, p.earnedPerMonth);
     if (hasRate(p.casualPerMonth)) deptCasual.set(d.name, p.casualPerMonth);
     if (LEAVE_MODES.includes(p.mode)) deptModes.set(d.name, p.mode);
+    if (p.encashFrom) deptEncashFrom.set(d.name, p.encashFrom);
   });
 
-  return { defaultRate, deptRates, deptCasual, deptModes };
+  return { defaultRate, deptRates, deptCasual, deptModes, deptEncashFrom };
 };
 
 /**
@@ -86,6 +91,11 @@ const earnedPerMonthFor = (user, ctx) => resolveEarnedRate(user, ctx).rate;
 const casualPerMonthFor = (user, ctx) => ctx.deptCasual.get(user.department) || 0;
 // The mode follows the employee's current department for the whole year.
 const leaveModeFor = (user, ctx) => ctx.deptModes.get(user.department) || DEFAULT_MODE;
+// Whether unused earned leave of `month` (YYYY-MM) is paid out in that month.
+const paysOutMonthly = (user, month, ctx) => {
+  const from = ctx.deptEncashFrom.get(user.department);
+  return leaveModeFor(user, ctx) === 'monthlyEncash' && !!from && month >= from;
+};
 
 /** What one employee is credited for one month, honouring their joining date. */
 const creditForMonth = (user, month, ctx, leaveType = 'Paid') => {
@@ -215,7 +225,10 @@ const buildBalance = (user, month, paidUsage, casualUsage, ctx) => {
   const uid = user._id.toString();
   const paidByMonth = paidUsage.get(uid);
   const casualByMonth = casualUsage.get(uid);
-  const mode = leaveModeFor(user, ctx);
+  // Until its start month, a monthly payout department still lapses.
+  const deptMode = leaveModeFor(user, ctx);
+  const mode =
+    deptMode === 'monthlyEncash' && !paysOutMonthly(user, month, ctx) ? 'monthlyLapse' : deptMode;
   const { rate, source } = resolveEarnedRate(user, ctx);
 
   let credit;
@@ -359,6 +372,27 @@ const getEncashableDays = async (users, year, ctx = null) => {
 };
 
 /**
+ * Earned days to pay out in one month's payroll, as Map(userId -> days): that
+ * month's unused days for departments that pay monthly, and in December the
+ * year's unused days for departments that pay yearly.
+ */
+const getPayrollEncashment = async (users, year, month, ctx = null) => {
+  const policy = ctx || (await loadPolicyContext());
+  const result = month === 12 ? await getEncashableDays(users, year, policy) : new Map();
+
+  const key = `${year}-${String(month).padStart(2, '0')}`;
+  const monthly = users.filter((u) => paysOutMonthly(u, key, policy));
+  if (!monthly.length) return result;
+
+  const usage = await getUsage(monthly.map((u) => u._id), [key], { leaveType: 'Paid' });
+  monthly.forEach((u) => {
+    const uid = u._id.toString();
+    result.set(uid, availableIn(u, key, usage.get(uid), policy, 'Paid'));
+  });
+  return result;
+};
+
+/**
  * Validates an admin-entered monthly credit: 0-31 days in half-day steps.
  * With allowNull (departments, employees), an empty value means "fall back to
  * the next level up".
@@ -398,9 +432,19 @@ const parseDepartmentLeavePolicy = (raw = {}) => {
   if (raw.mode !== undefined) {
     const mode = raw.mode || DEFAULT_MODE;
     if (!LEAVE_MODES.includes(mode)) {
-      return { error: 'Leave mode must be monthlyLapse or annualEncash.' };
+      return { error: `Leave mode must be one of: ${LEAVE_MODES.join(', ')}.` };
+    }
+    if (mode === 'monthlyEncash' && !raw.encashFrom) {
+      return { error: 'Choose the month from which unused leave is paid out.' };
     }
     value.mode = mode;
+  }
+  if (raw.encashFrom !== undefined) {
+    const from = raw.encashFrom || null;
+    if (from !== null && !/^\d{4}-(0[1-9]|1[0-2])$/.test(from)) {
+      return { error: 'Payout start month must be in YYYY-MM format.' };
+    }
+    value.encashFrom = from;
   }
   return { value };
 };
@@ -421,4 +465,5 @@ module.exports = {
   allocateLeave,
   allocateEarned,
   getEncashableDays,
+  getPayrollEncashment,
 };

@@ -57,6 +57,7 @@ const createDepartment = async (req, res) => {
         earnedPerMonth: policy.value.earnedPerMonth ?? null,
         mode: policy.value.mode || 'monthlyLapse',
         casualPerMonth: policy.value.casualPerMonth ?? null,
+        encashFrom: policy.value.encashFrom ?? null,
       },
     });
 

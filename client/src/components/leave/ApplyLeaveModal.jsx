@@ -22,7 +22,7 @@ const ApplyLeaveModal = ({ isOpen, onClose, onSuccess, userBalance }) => {
   const toast = useToast();
 
   // Yearly earned leave builds up and is paid out in December; otherwise it
-  // lapses monthly. Casual/Sick is only offered where the department has it.
+  // lapses or is paid out monthly. Casual/Sick is only offered where the department has it.
   const isYearly = userBalance?.mode === 'annualEncash';
   const offersCasual = (userBalance?.casualPerMonth ?? 0) > 0;
 
@@ -218,7 +218,9 @@ const ApplyLeaveModal = ({ isOpen, onClose, onSuccess, userBalance }) => {
               {userBalance?.earnedPerMonth !== undefined ? ` (${userBalance.earnedPerMonth} days)` : ''}
               {isYearly
                 ? '. Unused days build up through the year and are paid out in cash in December. Days beyond your balance are unpaid.'
-                : ' and unused days lapse at month end.'}
+                : userBalance?.mode === 'monthlyEncash'
+                  ? ". Unused days are paid out in that month's salary. Days beyond your balance are unpaid."
+                  : ' and unused days lapse at month end.'}
             </p>
           )}
           {leaveType === 'Casual' && (

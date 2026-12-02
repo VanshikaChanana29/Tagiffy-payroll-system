@@ -16,7 +16,7 @@ const { getIncentivesByUser } = require('./incentiveController');
 const { resolveOfficeLocationId, officeNameById } = require('../utils/officeLocations');
 const {
   loadPolicyContext,
-  getEncashableDays,
+  getPayrollEncashment,
   ENCASHMENT_DAY_DIVISOR,
 } = require('../utils/leavePolicy');
 
@@ -299,12 +299,15 @@ const runPayroll = async (req, res) => {
     const pendingAdvances = await getPendingAdvancesByUser(employees.map((e) => e._id));
     const incentives = await getIncentivesByUser(targetMonth, targetYear);
 
-    // December pays out the unused earned leave of departments that encash it.
+    // Unused earned leave is paid out every month or in December, depending on
+    // the department's policy.
     // A payslip is generated once per employee per month, so it is paid once.
-    const encashableDays =
-      targetMonth === 12
-        ? await getEncashableDays(employees, targetYear, await loadPolicyContext(settings))
-        : new Map();
+    const encashableDays = await getPayrollEncashment(
+      employees,
+      targetYear,
+      targetMonth,
+      await loadPolicyContext(settings)
+    );
 
     const toProcess = [];
     const skipped = [];
@@ -399,7 +402,7 @@ const runPayroll = async (req, res) => {
         payslip.netSalary = round(payslip.netSalary + payslip.incentive);
       }
 
-      // Year-end leave encashment: unused earned days x (monthly pay / 30),
+      // Leave encashment: unused earned days x (monthly pay / 30),
       // paid on top like the incentive, including on HR's manual figure.
       const encashDays = encashableDays.get(employee._id.toString()) || 0;
       if (encashDays > 0) {

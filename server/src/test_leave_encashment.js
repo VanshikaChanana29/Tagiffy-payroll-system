@@ -1,5 +1,5 @@
 /**
- * Yearly earned leave with year-end encashment, and Casual/Sick leave.
+ * Earned leave encashed yearly or monthly, and Casual/Sick leave.
  *
  * Runs against a throwaway in-memory MongoDB, so it never touches real data:
  *   node src/test_leave_encashment.js
@@ -21,6 +21,7 @@ const {
 } = require('./utils/leavePolicy');
 const { applyLeave, updateLeaveStatus } = require('./controllers/leaveController');
 const { runPayroll } = require('./controllers/payrollRunController');
+const { createDepartment, updateDepartment } = require('./controllers/departmentController');
 
 let failures = 0;
 const check = (label, actual, expected) => {
@@ -236,6 +237,69 @@ const saveLeave = async (user, leaveType, startDate, days, status) => {
     const again = await call(runPayroll, { user: admin, body: { month: 12, year: Y, dryRun: false } });
     check('second December run pays nobody again', again.body.created, 0);
     check('still one December payslip', await Salary.countDocuments({ userId: asha._id, month: 12, year: Y }), 1);
+
+    console.log('\n📌 Monthly payout department');
+    check('start month required', !!parseDepartmentLeavePolicy({ mode: 'monthlyEncash' }).error, true);
+    check(
+      'bad start month refused',
+      !!parseDepartmentLeavePolicy({ mode: 'monthlyEncash', encashFrom: '2026-13' }).error,
+      true
+    );
+    const created = await call(createDepartment, {
+      body: {
+        name: 'Video',
+        leavePolicy: { earnedPerMonth: 2, mode: 'monthlyEncash', encashFrom: `${Y}-08`, casualPerMonth: 1 },
+      },
+    });
+    check('department created with start month', created.body.department?.leavePolicy.encashFrom, `${Y}-08`);
+
+    const video = (employeeId, joiningDate = new Date(Y - 1, 0, 1)) =>
+      makeUser({ employeeId, name: employeeId, email: `${employeeId}@test.com`, department: 'Video', joiningDate });
+    const v0 = await video('V0');
+    const v1 = await video('V1');
+    const v3 = await video('V3');
+    const vPending = await video('VP');
+    const vLate = await video('VL', new Date(Y, 7, 20)); // joins 20 Aug: no August credit
+    await saveLeave(v1, 'Paid', monday(Y, 8), 1, 'Approved');
+    await saveLeave(v3, 'Paid', monday(Y, 8), 3, 'Approved');
+    await saveLeave(vPending, 'Paid', monday(Y, 8), 1, 'Pending');
+
+    const payrollFor = async (month) => {
+      const r = await call(runPayroll, { user: admin, body: { month, year: Y, dryRun: true } });
+      return (id) => {
+        const p = r.body.payslips.find((x) => x.employeeId === id);
+        return [p.leaveEncashment?.days || 0, p.netSalary];
+      };
+    };
+    const jul = await payrollFor(7);
+    check('July, before start month: nothing paid', jul('V0'), [0, 30000]);
+    const aug = await payrollFor(8);
+    check('0 taken: 2 days paid', aug('V0'), [2, 32000]);
+    check('1 taken: 1 day paid', aug('V1'), [1, 31000]);
+    check('3 taken: none paid, 1 day LOP', [aug('V3')[0], aug('V3')[1] < 30000], [0, true]);
+    check('pending leave counts as used', aug('VP'), [1, 31000]);
+    check('joined after the 15th: no credit, none paid', aug('VL'), [0, 30000]);
+    check('lapsing department: none paid', aug('O1'), [0, 30000]);
+    check('yearly department: none paid in August', aug('S1'), [0, 30000]);
+    const sep = await payrollFor(9);
+    check('September: only its own 2 days', sep('V0'), [2, 32000]);
+
+    const augRun = await call(runPayroll, { user: admin, body: { month: 8, year: Y, dryRun: false } });
+    check('August payroll committed', augRun.status, 201);
+    const augSlip = await Salary.findOne({ userId: v0._id, month: 8, year: Y });
+    check('payslip stores the payout', [augSlip.leaveEncashment, augSlip.leaveEncashmentDays, augSlip.netSalary], [2000, 2, 32000]);
+
+    await Salary.deleteMany({ month: 12, year: Y });
+    const dec = await payrollFor(12);
+    check('December: monthly pays 2, not the year', dec('V0'), [2, 32000]);
+    check('December: yearly department still pays the year', dec('S1'), [9, 39000]);
+
+    const switched = await call(updateDepartment, {
+      params: { id: created.body.department._id.toString() },
+      body: { leavePolicy: { mode: 'monthlyLapse', encashFrom: null } },
+    });
+    check('switched back to lapsing', switched.status, 200);
+    check('lapsing again: nothing paid', (await payrollFor(9))('V0'), [0, 30000]);
   } catch (err) {
     failures += 1;
     console.error('❌ Test crashed:', err);

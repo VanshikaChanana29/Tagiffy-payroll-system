@@ -205,18 +205,24 @@ const getMyLeaves = async (req, res) => {
       rejected: leaves.filter((l) => l.status === 'Rejected').length,
     };
 
+    const leaveBalance = await getLeaveBalance(user);
+
     // Last year's December payslip carries the year-end encashment, if any.
+    // With monthly payout it is just December's own days, not the year's.
     const lastYear = new Date().getFullYear() - 1;
-    const lastPayout = await Salary.findOne({
-      userId,
-      month: 12,
-      year: lastYear,
-      leaveEncashment: { $gt: 0 },
-    }).select('leaveEncashment leaveEncashmentDays');
+    const lastPayout =
+      leaveBalance.mode === 'monthlyEncash'
+        ? null
+        : await Salary.findOne({
+            userId,
+            month: 12,
+            year: lastYear,
+            leaveEncashment: { $gt: 0 },
+          }).select('leaveEncashment leaveEncashmentDays');
 
     res.status(200).json({
       success: true,
-      leaveBalance: await getLeaveBalance(user),
+      leaveBalance,
       lastEncashment: lastPayout
         ? { year: lastYear, days: lastPayout.leaveEncashmentDays, amount: lastPayout.leaveEncashment }
         : null,

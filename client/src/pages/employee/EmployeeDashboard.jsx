@@ -263,6 +263,7 @@ const EmployeeDashboard = () => {
               {user?.leaveBalance?.mode === 'annualEncash'
                 ? `Earned this year · ${user?.leaveBalance?.credit ?? 0} credited · paid out in Dec`
                 : `Earned this month · ${user?.leaveBalance?.credit ?? 0} credited`}
+              {user?.leaveBalance?.mode === 'monthlyEncash' && ' · unused paid with salary'}
               {(user?.leaveBalance?.casualPerMonth ?? 0) > 0 &&
                 ` · ${user.leaveBalance.casual ?? 0} Casual/Sick left`}
             </span>
