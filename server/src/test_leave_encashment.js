@@ -278,7 +278,7 @@ const saveLeave = async (user, leaveType, startDate, days, status) => {
     check('1 taken: 1 day paid', aug('V1'), [1, 31000]);
     check('3 taken: none paid, 1 day LOP', [aug('V3')[0], aug('V3')[1] < 30000], [0, true]);
     check('pending leave counts as used', aug('VP'), [1, 31000]);
-    check('joined after the 15th: no credit, none paid', aug('VL'), [0, 30000]);
+    check('joined 20 Aug: no credit, paid 12 of 31 days', aug('VL'), [0, 11613]);
     check('lapsing department: none paid', aug('O1'), [0, 30000]);
     check('yearly department: none paid in August', aug('S1'), [0, 30000]);
     const sep = await payrollFor(9);

@@ -58,6 +58,12 @@ const PayslipBreakdown = ({ p, overridden }) => {
           `${inr(monthlyGross)} ÷ ${divisor} ${basisLabel} = ${inrExact(lop.dayRate)}`
         )}
         {row('Working days this month', lop.workingDays)}
+        {lop.preJoiningDays > 0 &&
+          row(
+            `Joined ${dayLabel(lop.joiningDate)}`,
+            `paid for ${lop.payableDays} of ${divisor} ${basisLabel}`,
+            'text-amber-600 dark:text-amber-400'
+          )}
       </div>
 
       <div>
@@ -396,6 +402,12 @@ const PayrollRunModal = ({ month, year, onClose, onComplete }) => {
                             Attendance not tracked · enter this month's pay
                             {p.lop.unpaidLeaveDays > 0 &&
                               ` · ${p.lop.unpaidLeaveDays} unpaid leave day(s) already taken off the suggestion`}
+                          </div>
+                        )}
+                        {p.lop.preJoiningDays > 0 && (
+                          <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5">
+                            Joined {dayLabel(p.lop.joiningDate)} · {p.lop.preJoiningDays} day(s) before
+                            joining not paid
                           </div>
                         )}
                         {!p.manualPay && p.lop.lopDays > 0 && (

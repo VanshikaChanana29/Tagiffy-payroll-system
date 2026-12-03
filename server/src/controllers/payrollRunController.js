@@ -161,6 +161,19 @@ const calculateLopDays = async (
   return { lopDays: lopDates.size, unpaidLeaveDays, absentDays, lopDetails, paidLeaveTaken };
 };
 
+/** The employee's first day at local midnight, or null when not recorded. */
+const joiningDayOf = (employee) => {
+  if (!employee.joiningDate) return null;
+  const day = new Date(employee.joiningDate);
+  day.setHours(0, 0, 0, 0);
+  return day;
+};
+
+const joinedAfterMonth = (employee, month, year) => {
+  const joiningDay = joiningDayOf(employee);
+  return !!joiningDay && joiningDay > endOfMonth(new Date(year, month - 1, 1));
+};
+
 /**
  * Builds the payslip figures for one employee for one month.
  */
@@ -200,11 +213,26 @@ const buildPayslipForEmployee = async (employee, month, year, settings) => {
   // Payslips are shown in whole rupees; per-day division otherwise leaves paise.
   const lopAmount = Math.min(monthlyGross, Math.round(dayRate * lopDays));
 
-  // Monthly pay is CTC / 12 and sits on a single line; loss of pay is the only
-  // thing that reduces it.
-  const basicSalary = Number(salary.basic) || monthlyGross;
-  const hra = Number(salary.hra) || 0;
-  const allowances = Number(salary.specialAllowance) || 0;
+  // Someone who joined mid-month earns only from their first day. Days are
+  // counted on the same basis (calendar or working) as the per-day rate.
+  const joiningDay = joiningDayOf(employee);
+  const usesWorkingDays = settings.salaryStructure?.lopBasis === 'workingDays';
+  const basisDays = usesWorkingDays ? workingDays : calendarDays;
+  const preJoiningDays = joiningDay
+    ? days.filter(
+        (d) =>
+          d < joiningDay &&
+          (!usesWorkingDays || isWorkingDay(d, settings, holidayMap, employee.weeklyOffDays))
+      ).length
+    : 0;
+  const prorate = (amount) =>
+    preJoiningDays > 0 ? Math.round((amount * (basisDays - preJoiningDays)) / basisDays) : amount;
+
+  // Monthly pay is CTC / 12 and sits on a single line; only a mid-month joining
+  // and loss of pay reduce it.
+  const basicSalary = prorate(Number(salary.basic) || monthlyGross);
+  const hra = prorate(Number(salary.hra) || 0);
+  const allowances = prorate(Number(salary.specialAllowance) || 0);
   const pf = Number(salary.pf) || 0;
   const professionalTax = Number(salary.professionalTax) || 0;
   const other = Number(salary.otherDeductions) || 0;
@@ -243,6 +271,9 @@ const buildPayslipForEmployee = async (employee, month, year, settings) => {
       lopDetails,
       paidLeaveTaken,
       monthlyGross,
+      preJoiningDays,
+      payableDays: basisDays - preJoiningDays,
+      joiningDate: preJoiningDays > 0 ? format(joiningDay, 'yyyy-MM-dd') : null,
       basis: settings.salaryStructure?.lopBasis || 'calendarDays',
       calendarDays,
       workingDays,
@@ -319,6 +350,7 @@ const runPayroll = async (req, res) => {
     const toBuild = employees.filter(
       (e) =>
         !alreadyPaid.has(e._id.toString()) &&
+        !joinedAfterMonth(e, targetMonth, targetYear) &&
         (e.attendanceExempt || salaryForMonth(e, targetMonth, targetYear))
     );
     const builtPayslips = new Map();
@@ -336,6 +368,15 @@ const runPayroll = async (req, res) => {
           employeeName: employee.name,
           employeeId: employee.employeeId,
           reason: 'Payslip already exists for this month',
+        });
+        continue;
+      }
+
+      if (joinedAfterMonth(employee, targetMonth, targetYear)) {
+        skipped.push({
+          employeeName: employee.name,
+          employeeId: employee.employeeId,
+          reason: `Joined after this month (${format(joiningDayOf(employee), 'dd MMM yyyy')})`,
         });
         continue;
       }
@@ -474,6 +515,9 @@ const runPayroll = async (req, res) => {
             : payslip.lop.lopDays > 0
               ? `Monthly payroll · ${payslip.lop.lopDays} LOP day(s) deducted`
               : 'Monthly payroll run',
+          !payslip.manualPay && payslip.lop.preJoiningDays > 0
+            ? `Joined ${format(new Date(`${payslip.lop.joiningDate}T00:00:00`), 'dd MMM yyyy')}: paid for ${payslip.lop.payableDays} of ${payslip.lop.payableDays + payslip.lop.preJoiningDays} ${payslip.lop.basis === 'workingDays' ? 'working' : 'calendar'} days`
+            : '',
           officeLabel !== 'All offices' ? `Office: ${officeLabel}` : '',
           payslip.incentive > 0
             ? `Incentive: ₹${payslip.incentive.toLocaleString('en-IN')}`
