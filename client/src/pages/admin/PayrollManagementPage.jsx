@@ -54,6 +54,47 @@ const PayrollManagementPage = () => {
   const [showViewModal, setShowViewModal] = useState(false);
   const [selectedRecord, setSelectedRecord] = useState(null);
   const [actionLoading, setActionLoading] = useState(false);
+  // Advances still waiting to be deducted for the employee being edited:
+  // e.g. one recorded after this month's payslip was generated.
+  const [editPendingAdvances, setEditPendingAdvances] = useState([]);
+  const [applyingAdvance, setApplyingAdvance] = useState(false);
+
+  const loadEditPendingAdvances = async (record) => {
+    setEditPendingAdvances([]);
+    const userId = record?.userId?._id || record?.userId;
+    if (!userId) return;
+    try {
+      const res = await api.get('/salary-advances', { params: { userId, status: 'Pending' } });
+      if (res.data.success) setEditPendingAdvances(res.data.advances || []);
+    } catch {
+      // The banner is a convenience; the edit form works without it.
+    }
+  };
+
+  const handleApplyPendingAdvances = async () => {
+    if (!selectedRecord) return;
+    setApplyingAdvance(true);
+    try {
+      const res = await api.post(`/salaries/${selectedRecord._id}/apply-advances`);
+      if (res.data.success) {
+        toast.success(res.data.message);
+        // Keep anything HR has typed but not saved yet; take only the advance
+        // line from the server and add its note to the remarks being edited.
+        const { salary, note } = res.data;
+        setSelectedRecord((prev) => ({
+          ...prev,
+          deductions: { ...prev.deductions, advance: salary.deductions.advance },
+          remarks: prev.remarks ? `${prev.remarks} · ${note}` : note,
+        }));
+        loadEditPendingAdvances(selectedRecord);
+        fetchPayrollData();
+      }
+    } catch (error) {
+      toast.error(error.response?.data?.message || 'Failed to deduct the pending advance');
+    } finally {
+      setApplyingAdvance(false);
+    }
+  };
 
   // Generate payslip form
   // Pay is CTC / 12, so a payslip needs the monthly figure and nothing else.
@@ -559,6 +600,7 @@ const PayrollManagementPage = () => {
                           <button aria-label="Edit salary structure"
                             onClick={() => {
                               setSelectedRecord(JSON.parse(JSON.stringify(r)));
+                              loadEditPendingAdvances(r);
                               setShowEditModal(true);
                             }}
                             className="p-1.5 rounded-lg bg-emerald-600/15 hover:bg-emerald-600 text-emerald-700 dark:text-emerald-300 hover:text-white transition-all"
@@ -868,10 +910,66 @@ const PayrollManagementPage = () => {
                     />
                   </div>
                 </div>
+                {(selectedRecord.deductions?.advance || 0) > 0 && (
+                  <div className="flex items-center justify-between rounded-lg bg-amber-500/10 border border-amber-500/20 px-3 py-2 text-amber-800 dark:text-amber-200">
+                    <span>Advance salary recovered</span>
+                    <span className="font-mono font-semibold">
+                      ₹{selectedRecord.deductions.advance.toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                )}
                 <p className="text-[10px] text-slate-400">
                   No PF, professional tax or TDS — pay is CTC ÷ 12 less days not worked.
                 </p>
               </div>
+
+              {editPendingAdvances.length > 0 && (() => {
+                const outstanding = editPendingAdvances.reduce((sum, a) => sum + (a.outstanding || 0), 0);
+                const installments = editPendingAdvances.filter((a) => a.monthlyInstallment > 0);
+                const savedAsPaid = records.find((r) => r._id === selectedRecord._id)?.paymentStatus === 'Paid';
+                return (
+                  <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-2 text-amber-900 dark:text-amber-100">
+                    <div className="flex items-start gap-2">
+                      <HandCoins className="w-4 h-4 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <p className="font-bold">
+                          ₹{outstanding.toLocaleString('en-IN')} advance still pending for this employee
+                        </p>
+                        <p className="text-[11px] opacity-80 mt-0.5 break-words">
+                          {editPendingAdvances
+                            .map((a) =>
+                              `₹${a.outstanding.toLocaleString('en-IN')} · ${a.reason}` +
+                              (a.monthlyInstallment > 0 ? ` (₹${a.monthlyInstallment.toLocaleString('en-IN')}/month)` : '')
+                            )
+                            .join(' · ')}
+                        </p>
+                      </div>
+                    </div>
+                    {savedAsPaid ? (
+                      <p className="text-[11px] opacity-80">
+                        This payslip is marked Paid, so it can't change. The advance will be deducted in the next payroll run.
+                        To deduct it here instead, set Payment Status to Pending and save first.
+                      </p>
+                    ) : (
+                      <div className="flex items-center justify-between gap-3">
+                        <p className="text-[11px] opacity-80">
+                          {installments.length > 0
+                            ? "Deducts this month's instalment from this payslip."
+                            : 'Deducts it from this payslip, as far as net pay allows.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleApplyPendingAdvances}
+                          disabled={applyingAdvance}
+                          className="shrink-0 px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-semibold disabled:opacity-50"
+                        >
+                          {applyingAdvance ? 'Deducting…' : 'Deduct now'}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               <div>
                 <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Payment Status</label>
@@ -888,6 +986,19 @@ const PayrollManagementPage = () => {
                   <option value="Paid">Paid</option>
                   <option value="Pending">Pending</option>
                 </select>
+              </div>
+
+              <div>
+                <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Remarks</label>
+                <textarea
+                  rows={2}
+                  maxLength={500}
+                  value={selectedRecord.remarks || ''}
+                  onChange={(e) => setSelectedRecord({ ...selectedRecord, remarks: e.target.value })}
+                  placeholder="e.g. Salary held till laptop is returned"
+                  className="theme-input w-full"
+                />
+                <p className="text-[10px] text-slate-400 mt-1">Shown on the payslip.</p>
               </div>
 
               <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">

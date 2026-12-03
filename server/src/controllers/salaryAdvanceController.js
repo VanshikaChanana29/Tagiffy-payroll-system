@@ -47,7 +47,7 @@ const getSalaryAdvances = async (req, res) => {
 // @access  Private (Admin / Super Admin)
 const createSalaryAdvance = async (req, res) => {
   try {
-    const { userId, amount, reason, givenOn } = req.body;
+    const { userId, amount, reason, givenOn, monthlyInstallment } = req.body;
 
     if (!userId || !amount || !reason || !reason.trim()) {
       return res.status(400).json({
@@ -59,6 +59,11 @@ const createSalaryAdvance = async (req, res) => {
     const amountNum = Math.round(Number(amount));
     if (!(amountNum > 0)) {
       return res.status(400).json({ success: false, message: 'Amount must be greater than 0' });
+    }
+
+    const installment = parseInstallment(monthlyInstallment, amountNum);
+    if (installment.error) {
+      return res.status(400).json({ success: false, message: installment.error });
     }
 
     if (givenOn && !/^\d{4}-\d{2}-\d{2}$/.test(givenOn)) {
@@ -78,6 +83,7 @@ const createSalaryAdvance = async (req, res) => {
       amount: amountNum,
       reason: reason.trim(),
       givenOn: givenOn || new Date().toISOString().slice(0, 10),
+      monthlyInstallment: installment.value,
       createdBy: req.user._id,
     });
     await advance.populate('userId', 'name employeeId department designation avatar');
@@ -85,7 +91,9 @@ const createSalaryAdvance = async (req, res) => {
 
     res.status(201).json({
       success: true,
-      message: `Advance of ₹${amountNum.toLocaleString('en-IN')} recorded for ${employee.name}. It will be deducted in the next payroll run.`,
+      message: installment.value
+        ? `Advance of ₹${amountNum.toLocaleString('en-IN')} recorded for ${employee.name}. ₹${installment.value.toLocaleString('en-IN')} will be deducted each month until it is recovered.`
+        : `Advance of ₹${amountNum.toLocaleString('en-IN')} recorded for ${employee.name}. It will be deducted in the next payroll run.`,
       advance,
     });
   } catch (error) {
@@ -93,6 +101,64 @@ const createSalaryAdvance = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to record salary advance',
+      error: error.message,
+    });
+  }
+};
+
+// Blank or 0 means "no instalment": recover in full. Otherwise a whole rupee
+// amount between 1 and the advance itself.
+const parseInstallment = (raw, amount) => {
+  if (raw === undefined || raw === null || raw === '' || Number(raw) === 0) {
+    return { value: 0 };
+  }
+  const value = Math.round(Number(raw));
+  if (!(value > 0)) return { error: 'Monthly instalment must be greater than 0' };
+  if (value > amount) return { error: 'Monthly instalment cannot be more than the advance itself' };
+  return { value };
+};
+
+// @desc    Change how much of a pending advance is recovered each month
+// @route   PUT /api/salary-advances/:id
+// @access  Private (Admin / Super Admin)
+const updateSalaryAdvance = async (req, res) => {
+  try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({ success: false, message: 'Invalid advance id' });
+    }
+    const advance = await SalaryAdvance.findById(req.params.id);
+    if (!advance) {
+      return res.status(404).json({ success: false, message: 'Salary advance not found' });
+    }
+    if (advance.status !== 'Pending') {
+      return res.status(400).json({
+        success: false,
+        message: `This advance is already ${advance.status.toLowerCase()} and cannot be changed.`,
+      });
+    }
+
+    const installment = parseInstallment(req.body.monthlyInstallment, advance.amount);
+    if (installment.error) {
+      return res.status(400).json({ success: false, message: installment.error });
+    }
+
+    advance.monthlyInstallment = installment.value;
+    await advance.save();
+    await advance.populate('userId', 'name employeeId department designation avatar');
+    await advance.populate('createdBy', 'name');
+
+    res.status(200).json({
+      success: true,
+      message: installment.value
+        ? `₹${installment.value.toLocaleString('en-IN')} will be deducted each month until ₹${advance.outstanding.toLocaleString('en-IN')} is recovered.`
+        : `The remaining ₹${advance.outstanding.toLocaleString('en-IN')} will be deducted in full from the next payslip.`,
+      advance,
+    });
+  } catch (error) {
+    console.error('Update Salary Advance Error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to update salary advance',
       error: error.message,
     });
   }
@@ -141,14 +207,28 @@ const cancelSalaryAdvance = async (req, res) => {
 /**
  * Plans how much of an employee's outstanding advances to take back from a
  * payslip whose net pay (before recovery) is `available`. Oldest advance
- * first; whatever does not fit carries over to the next month.
+ * first; an advance with a monthly instalment gives up at most that much per
+ * payslip. Whatever does not fit carries over to the next month.
+ *
+ * Pass `salaryId` when topping up a payslip that already exists: what that
+ * payslip has already recovered counts against each instalment, so applying
+ * twice never takes two instalments in one month.
  */
-const planAdvanceRecovery = (advances, available) => {
+const planAdvanceRecovery = (advances, available, salaryId = null) => {
   let remaining = Math.max(0, Math.round(available));
   const allocations = [];
   for (const advance of advances) {
     if (remaining <= 0) break;
-    const take = Math.min(advance.outstanding, remaining);
+    let cap = advance.outstanding;
+    if (advance.monthlyInstallment > 0) {
+      const alreadyThisSlip = salaryId
+        ? (advance.recoveries || [])
+            .filter((r) => r.salaryId && r.salaryId.toString() === salaryId.toString())
+            .reduce((sum, r) => sum + (r.amount || 0), 0)
+        : 0;
+      cap = Math.min(cap, Math.max(0, advance.monthlyInstallment - alreadyThisSlip));
+    }
+    const take = Math.min(cap, remaining);
     if (take > 0) {
       allocations.push({ advanceId: advance._id, amount: take, reason: advance.reason });
       remaining -= take;
@@ -194,6 +274,7 @@ const recordAdvanceRecovery = async (allocations, salary) => {
 module.exports = {
   getSalaryAdvances,
   createSalaryAdvance,
+  updateSalaryAdvance,
   cancelSalaryAdvance,
   planAdvanceRecovery,
   getPendingAdvancesByUser,

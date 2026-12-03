@@ -23,6 +23,13 @@ const salaryAdvanceSchema = new mongoose.Schema(
       type: String, // Format: YYYY-MM-DD
       required: [true, 'Date the advance was given is required'],
     },
+    // Most to take back from any one payslip (e.g. ₹25,000 at ₹5,000 a month).
+    // 0 means no cap: recover as much as the month's net pay allows.
+    monthlyInstallment: {
+      type: Number,
+      default: 0,
+      min: [0, 'Monthly instalment cannot be negative'],
+    },
     // How much the payroll run has already taken back. An advance bigger than
     // one month's pay is recovered across several payslips.
     recoveredAmount: {

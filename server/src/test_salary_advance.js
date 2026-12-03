@@ -187,6 +187,66 @@ async function runSalaryAdvanceTest() {
       incentive: 1000, deductions: { other: 0, advance: 0 },
     }, adminToken);
     check('Editing keeps advance deduction', edited.data.salary?.deductions?.advance === 7000 && edited.data.salary?.netSalary === 44000, JSON.stringify(edited.data.salary?.deductions));
+
+    // 10. Remarks can be set and cleared from the edit form
+    const slipId = manual.data.salary?._id;
+    const withRemark = await makeRequest(`/api/salaries/${slipId}`, 'PUT', { remarks: '  Held till laptop returned  ' }, adminToken);
+    check('Edit saves remarks', withRemark.data.salary?.remarks === 'Held till laptop returned', withRemark.data.salary?.remarks);
+    const cleared = await makeRequest(`/api/salaries/${slipId}`, 'PUT', { remarks: '' }, adminToken);
+    check('Edit can clear remarks', cleared.data.salary?.remarks === '', JSON.stringify(cleared.data.salary?.remarks));
+    const untouched = await makeRequest(`/api/salaries/${slipId}`, 'PUT', { incentive: 1000 }, adminToken);
+    check('Edit without remarks leaves them alone', untouched.data.salary?.remarks === '', JSON.stringify(untouched.data.salary?.remarks));
+
+    // 11. Monthly instalments: 25k advance, 5k a month
+    const emp3 = await onboard('Instalment Taker');
+    const tooBig = await makeRequest('/api/salary-advances', 'POST', { userId: emp3._id, amount: 25000, reason: 'Loan', monthlyInstallment: 30000 }, adminToken);
+    check('Instalment larger than advance is rejected', tooBig.status === 400, `status ${tooBig.status}`);
+    const loan = await makeRequest('/api/salary-advances', 'POST', { userId: emp3._id, amount: 25000, reason: 'Wedding loan', monthlyInstallment: 5000 }, adminToken);
+    check('Advance with instalment recorded', loan.status === 201 && loan.data.advance?.monthlyInstallment === 5000, JSON.stringify(loan.data));
+    const p5 = await makeRequest('/api/payroll/run', 'POST', { month: month2, year: year2, dryRun: true }, adminToken);
+    const r5 = p5.data.payslips?.find((p) => p.userId === emp3._id);
+    check('Payroll deducts only the instalment', r5?.deductions?.advance === 5000, JSON.stringify(r5?.deductions));
+    check('Rest carries forward', r5?.advanceRecovery?.carryForward === 20000, JSON.stringify(r5?.advanceRecovery));
+
+    const changeInst = await makeRequest(`/api/salary-advances/${loan.data.advance._id}`, 'PUT', { monthlyInstallment: 8000 }, adminToken);
+    check('Instalment can be changed', changeInst.status === 200 && changeInst.data.advance?.monthlyInstallment === 8000, JSON.stringify(changeInst.data));
+    const p6 = await makeRequest('/api/payroll/run', 'POST', { month: month2, year: year2, dryRun: true }, adminToken);
+    check('New instalment is used', p6.data.payslips?.find((p) => p.userId === emp3._id)?.deductions?.advance === 8000);
+    await makeRequest(`/api/salary-advances/${loan.data.advance._id}`, 'PUT', { monthlyInstallment: 5000 }, adminToken);
+    const empDeniedPut = await makeRequest(`/api/salary-advances/${loan.data.advance._id}`, 'PUT', { monthlyInstallment: 1 }, empToken);
+    check('Employee cannot change instalment', empDeniedPut.status === 403, `status ${empDeniedPut.status}`);
+
+    // 12. Advance recorded after the payslip was generated
+    const emp4 = await onboard('Late Advance');
+    const slip4 = await makeRequest('/api/salaries', 'POST', {
+      userId: emp4._id, month: month2, year: year2, basicSalary: 50000, paymentStatus: 'Pending',
+    }, adminToken);
+    check('Payslip generated with no advance', slip4.data.salary?.deductions?.advance === 0 && slip4.data.salary?.netSalary === 50000);
+    const noneYet = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, adminToken);
+    check('Apply with nothing pending is a 400', noneYet.status === 400, `status ${noneYet.status}`);
+
+    const late = await makeRequest('/api/salary-advances', 'POST', { userId: emp4._id, amount: 10000, reason: 'Missed advance' }, adminToken);
+    const empApply = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, empToken);
+    check('Employee cannot apply advances', empApply.status === 403, `status ${empApply.status}`);
+    const applied = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, adminToken);
+    check('Late advance deducted from existing payslip', applied.status === 200 && applied.data.salary?.deductions?.advance === 10000 && applied.data.salary?.netSalary === 40000, JSON.stringify(applied.data));
+    check('Payslip remarks mention it', /Missed advance/.test(applied.data.salary?.remarks || ''), applied.data.salary?.remarks);
+    const lateAdv = await SalaryAdvance.findById(late.data.advance._id);
+    check('Late advance marked Recovered against that payslip', lateAdv.status === 'Recovered' && lateAdv.recoveries[0]?.salaryId?.toString() === slip4.data.salary._id, `${lateAdv.status}`);
+    const again = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, adminToken);
+    check('Applying twice deducts nothing more', again.status === 400 && (await Salary.findById(slip4.data.salary._id)).deductions.advance === 10000, `status ${again.status}`);
+
+    // Instalment advance added late: one instalment only, even if applied twice
+    const lateLoan = await makeRequest('/api/salary-advances', 'POST', { userId: emp4._id, amount: 25000, reason: 'Late loan', monthlyInstallment: 5000 }, adminToken);
+    const inst1 = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, adminToken);
+    check('Late instalment advance takes one instalment', inst1.status === 200 && inst1.data.salary?.deductions?.advance === 15000 && inst1.data.salary?.netSalary === 35000, JSON.stringify(inst1.data.salary?.deductions));
+    const inst2 = await makeRequest(`/api/salaries/${slip4.data.salary._id}/apply-advances`, 'POST', null, adminToken);
+    check('Second apply in the same month takes no more', inst2.status === 400 && (await SalaryAdvance.findById(lateLoan.data.advance._id)).recoveredAmount === 5000, `status ${inst2.status}`);
+
+    // Paid payslips are not rewritten
+    await makeRequest('/api/salary-advances', 'POST', { userId: emp2._id, amount: 3000, reason: 'After paid' }, adminToken);
+    const paidApply = await makeRequest(`/api/salaries/${slipId}/apply-advances`, 'POST', null, adminToken);
+    check('Paid payslip refuses late advance', paidApply.status === 400 && (await Salary.findById(slipId)).deductions.advance === 7000, `status ${paidApply.status}`);
   } catch (err) {
     failures += 1;
     console.error('💥 Test crashed:', err);

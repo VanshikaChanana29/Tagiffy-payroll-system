@@ -7,6 +7,7 @@ const {
   exportPayrollExcel,
   createSalaryRecord,
   updateSalaryRecord,
+  applyPendingAdvances,
 } = require('../controllers/salaryController');
 const { protect, authorize } = require('../middleware/auth');
 
@@ -25,5 +26,6 @@ router.get('/all', authorize('admin'), getAllPayroll);
 router.get('/export', authorize('admin'), exportPayrollExcel);
 router.post('/', authorize('admin'), createSalaryRecord);
 router.put('/:id', authorize('admin'), updateSalaryRecord);
+router.post('/:id/apply-advances', authorize('admin'), applyPendingAdvances);
 
 module.exports = router;

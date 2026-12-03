@@ -310,7 +310,10 @@ const updateSalaryRecord = async (req, res) => {
     if (incentive !== undefined) salary.incentive = Number(incentive);
     if (paymentStatus) salary.paymentStatus = paymentStatus;
     if (paymentDate) salary.paymentDate = new Date(paymentDate);
-    if (remarks) salary.remarks = remarks;
+    // HR may also clear the remarks, so only skip when the field was not sent.
+    if (remarks !== undefined && remarks !== null) {
+      salary.remarks = String(remarks).trim().slice(0, 500);
+    }
 
     if (deductions) {
       salary.deductions = {
@@ -413,7 +416,79 @@ const downloadPayslipPdf = async (req, res) => {
   }
 };
 
+// @desc    Deduct advances recorded after this payslip was generated
+// @route   POST /api/salaries/:id/apply-advances
+// @access  Private (Admin only)
+const applyPendingAdvances = async (req, res) => {
+  try {
+    const salary = await Salary.findById(req.params.id).populate(
+      'userId',
+      'name employeeId department designation'
+    );
+    if (!salary) {
+      return res.status(404).json({ success: false, message: 'Salary record not found' });
+    }
+
+    // A paid payslip is money already out of the door: rewriting it would make
+    // the record disagree with the bank. The advance waits for the next run.
+    if (salary.paymentStatus === 'Paid') {
+      return res.status(400).json({
+        success: false,
+        message:
+          'This payslip is already marked Paid, so it cannot be changed. The pending advance will be deducted in the next payroll run.',
+      });
+    }
+
+    const employeeId = (salary.userId?._id || salary.userId).toString();
+    const pending = (await getPendingAdvancesByUser([employeeId]))[employeeId] || [];
+    if (pending.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'There is no pending advance for this employee.',
+      });
+    }
+
+    const recovery = planAdvanceRecovery(pending, salary.netSalary, salary._id);
+    if (recovery.total <= 0) {
+      return res.status(400).json({
+        success: false,
+        message:
+          salary.netSalary <= 0
+            ? 'Net pay on this payslip is already ₹0, so nothing more can be deducted.'
+            : "This month's instalment has already been deducted from this payslip.",
+      });
+    }
+
+    salary.deductions.advance = (salary.deductions.advance || 0) + recovery.total;
+    const note = `Advance salary recovered: ₹${recovery.total.toLocaleString('en-IN')} (${recovery.allocations.map((a) => a.reason).join('; ')})`;
+    salary.remarks = salary.remarks ? `${salary.remarks} · ${note}` : note;
+    // The pre-save hook recalculates gross and net from the components.
+    await salary.save();
+    await recordAdvanceRecovery(recovery.allocations, salary);
+
+    res.status(200).json({
+      success: true,
+      message:
+        `₹${recovery.total.toLocaleString('en-IN')} advance deducted from ${salary.userId?.name || 'the employee'}'s payslip. New net pay: ₹${salary.netSalary.toLocaleString('en-IN')}` +
+        (recovery.carryForward > 0
+          ? ` · ₹${recovery.carryForward.toLocaleString('en-IN')} still to recover in later months`
+          : ''),
+      salary,
+      recovery,
+      note,
+    });
+  } catch (error) {
+    console.error('Apply Pending Advances Error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to deduct the pending advance',
+      error: error.message,
+    });
+  }
+};
+
 module.exports = {
+  applyPendingAdvances,
   getMyPayslips,
   downloadPayslipPdf,
   getAllPayroll,

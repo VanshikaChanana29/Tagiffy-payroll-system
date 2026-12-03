@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { HandCoins, X, Check, Ban, Loader2 } from 'lucide-react';
+import { HandCoins, X, Check, Ban, Loader2, CalendarClock } from 'lucide-react';
 import api from '../../api/client';
 import { useToast } from '../../context/ToastContext';
 import Tooltip from '../common/Tooltip';
@@ -27,6 +27,7 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
   const [form, setForm] = useState({
     userId: employees[0]?._id || '',
     amount: '',
+    monthlyInstallment: '',
     givenOn: today(),
     reason: '',
   });
@@ -63,12 +64,16 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
       toast.error('Select an employee and enter the amount and reason');
       return;
     }
+    if (form.monthlyInstallment && Number(form.monthlyInstallment) > Number(form.amount)) {
+      toast.error('Monthly instalment cannot be more than the advance itself');
+      return;
+    }
     try {
       setSaving(true);
       const res = await api.post('/salary-advances', form);
       if (res.data.success) {
         toast.success(res.data.message);
-        setForm((prev) => ({ ...prev, amount: '', reason: '', givenOn: today() }));
+        setForm((prev) => ({ ...prev, amount: '', monthlyInstallment: '', reason: '', givenOn: today() }));
         loadAdvances();
         onChange?.();
       }
@@ -76,6 +81,28 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
       toast.error(err.response?.data?.message || 'Failed to record advance');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleChangeInstallment = async (advance) => {
+    const input = window.prompt(
+      `Monthly instalment for ${advance.userId?.name}'s ${inr(advance.amount)} advance (${inr(advance.outstanding)} left).
+` +
+        'Enter the amount to deduct each month, or leave blank to deduct the rest in full from the next payslip.',
+      advance.monthlyInstallment > 0 ? String(advance.monthlyInstallment) : ''
+    );
+    if (input === null) return; // HR pressed Cancel
+    try {
+      const res = await api.put(`/salary-advances/${advance._id}`, {
+        monthlyInstallment: input.trim() === '' ? 0 : input.trim(),
+      });
+      if (res.data.success) {
+        toast.success(res.data.message);
+        loadAdvances();
+        onChange?.();
+      }
+    } catch (err) {
+      toast.error(err.response?.data?.message || 'Failed to change the instalment');
     }
   };
 
@@ -106,7 +133,7 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
             <div>
               <h3 className="text-lg font-bold text-slate-900 dark:text-white">Advance Salary</h3>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Record salary given in advance. It is deducted automatically in the next payroll run.
+                Record salary given in advance. Payroll deducts it automatically, in full or in monthly instalments.
               </p>
             </div>
           </div>
@@ -156,6 +183,19 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
               />
             </div>
             <div>
+              <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Monthly instalment (₹)</label>
+              <input
+                type="number"
+                min="1"
+                step="1"
+                max={form.amount || undefined}
+                value={form.monthlyInstallment}
+                onChange={(e) => setForm({ ...form, monthlyInstallment: e.target.value })}
+                placeholder="Blank = deduct in full"
+                className="theme-input w-full"
+              />
+            </div>
+            <div>
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Given on *</label>
               <input
                 type="date"
@@ -165,6 +205,12 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
                 className="theme-input w-full"
               />
             </div>
+            {Number(form.amount) > 0 && Number(form.monthlyInstallment) > 0 && (
+              <p className="sm:col-span-3 text-[11px] text-amber-700 dark:text-amber-300">
+                {inr(form.monthlyInstallment)} will be deducted each month for{' '}
+                {Math.ceil(Number(form.amount) / Number(form.monthlyInstallment))} month(s).
+              </p>
+            )}
             <div className="sm:col-span-3">
               <label className="block font-semibold text-slate-700 dark:text-slate-300 mb-1">Reason *</label>
               <textarea
@@ -228,6 +274,14 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
                       <span className="ml-2 text-[10px] font-medium text-slate-400">{a.userId?.employeeId}</span>
                     </div>
                     <div className="text-slate-600 dark:text-slate-300 mt-0.5 break-words">{a.reason}</div>
+                    {a.monthlyInstallment > 0 && (
+                      <div className="text-[10px] font-semibold text-amber-700 dark:text-amber-300 mt-0.5 flex items-center gap-1">
+                        <CalendarClock className="w-3 h-3" />
+                        {inr(a.monthlyInstallment)}/month · {inr(a.recoveredAmount)} of {inr(a.amount)} recovered
+                        {a.status === 'Pending' && a.outstanding > 0 &&
+                          ` · ${Math.ceil(a.outstanding / a.monthlyInstallment)} month(s) left`}
+                      </div>
+                    )}
                     <div className="text-[10px] text-slate-400 mt-0.5">
                       Given {a.givenOn}
                       {a.createdBy?.name ? ` · by ${a.createdBy.name}` : ''}
@@ -246,6 +300,18 @@ const SalaryAdvanceModal = ({ employees = [], onClose, onChange }) => {
                       <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-bold border ${STATUS_TONE[a.status]}`}>
                         {a.status}
                       </span>
+                      {a.status === 'Pending' && (
+                        <Tooltip label="Change monthly instalment" side="left">
+                          <button
+                            type="button"
+                            aria-label="Change monthly instalment"
+                            onClick={() => handleChangeInstallment(a)}
+                            className="p-1 rounded-lg text-slate-400 hover:text-amber-600 hover:bg-amber-500/10"
+                          >
+                            <CalendarClock className="w-3.5 h-3.5" />
+                          </button>
+                        </Tooltip>
+                      )}
                       {a.status === 'Pending' && (
                         <Tooltip label="Cancel advance" side="left">
                           <button
