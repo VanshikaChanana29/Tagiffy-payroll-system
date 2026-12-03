@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   DollarSign,
   Calendar,
@@ -23,6 +23,7 @@ import {
 import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { downloadPayslip, readBlobError } from '../../api/payslips';
+import { downloadPayrollExcel } from '../../api/files';
 import useDepartments from '../../hooks/useDepartments';
 import PayrollRunModal from '../../components/admin/PayrollRunModal';
 import SalaryAdvanceModal from '../../components/admin/SalaryAdvanceModal';
@@ -72,7 +73,13 @@ const PayrollManagementPage = () => {
 
   const toast = useToast();
 
+  // Only the newest request may fill the page: switching the month quickly
+  // must not let an older month's reply land last and show the wrong cycle
+  // (the Excel download uses the selected month, so they would disagree).
+  const latestRequest = useRef(0);
+
   const fetchPayrollData = async () => {
+    const requestId = ++latestRequest.current;
     try {
       setLoading(true);
       const params = {
@@ -87,6 +94,7 @@ const PayrollManagementPage = () => {
         api.get('/salaries/all', { params }),
         api.get('/users'),
       ]);
+      if (requestId !== latestRequest.current) return;
 
       if (payRes.data.success) {
         setRecords(payRes.data.records || []);
@@ -100,11 +108,15 @@ const PayrollManagementPage = () => {
         }
       }
     } catch (error) {
-      toast.error('Failed to load payroll records');
+      if (requestId === latestRequest.current) toast.error('Failed to load payroll records');
     } finally {
-      setLoading(false);
+      if (requestId === latestRequest.current) setLoading(false);
     }
   };
+  // The debounced search below runs a render later; through this ref it
+  // fetches with the filters selected now, not the ones it was created with.
+  const fetchLatest = useRef(fetchPayrollData);
+  fetchLatest.current = fetchPayrollData;
 
   useEffect(() => {
     fetchPayrollData();
@@ -121,10 +133,15 @@ const PayrollManagementPage = () => {
       .catch(() => setCompanySummary(null));
   }, [selectedMonth, selectedYear, records]);
 
-  // Debounced search
+  // Debounced search. Skipped on first render: the effect above already loads.
+  const searchReady = useRef(false);
   useEffect(() => {
+    if (!searchReady.current) {
+      searchReady.current = true;
+      return undefined;
+    }
     const timer = setTimeout(() => {
-      fetchPayrollData();
+      fetchLatest.current();
     }, 300);
     return () => clearTimeout(timer);
   }, [search]);
@@ -149,6 +166,23 @@ const PayrollManagementPage = () => {
     const employee = employeesList.find((emp) => emp._id === userId);
     const monthly = employee?.salary?.monthlyGross || 0;
     setNewSalary((prev) => ({ ...prev, userId, basicSalary: monthly }));
+  };
+
+  const [exporting, setExporting] = useState(false);
+  const handleDownloadExcel = async () => {
+    try {
+      setExporting(true);
+      const params = { month: selectedMonth, year: selectedYear };
+      if (department !== 'All') params.department = department;
+      if (paymentStatusFilter !== 'All') params.paymentStatus = paymentStatusFilter;
+      if (search) params.search = search;
+      await downloadPayrollExcel(params, `Payroll_${months[selectedMonth - 1].name}_${selectedYear}.xlsx`);
+      toast.success('Payroll Excel downloaded');
+    } catch (err) {
+      toast.error((await readBlobError(err)) || 'Failed to download payroll Excel');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleDownloadPayslip = async (record) => {
@@ -396,6 +430,17 @@ const PayrollManagementPage = () => {
               ))}
             </select>
           </div>
+
+          <button
+            type="button"
+            onClick={handleDownloadExcel}
+            disabled={exporting || records.length === 0}
+            title={records.length === 0 ? 'No payslips for this month yet' : 'Download these payslips as Excel'}
+            className="px-3 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-xs font-bold flex items-center gap-1.5"
+          >
+            <Download className="w-3.5 h-3.5" />
+            {exporting ? 'Preparing…' : 'Download Excel'}
+          </button>
         </div>
 
         {/* Search */}

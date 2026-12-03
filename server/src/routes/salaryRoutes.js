@@ -4,6 +4,7 @@ const {
   getMyPayslips,
   downloadPayslipPdf,
   getAllPayroll,
+  exportPayrollExcel,
   createSalaryRecord,
   updateSalaryRecord,
 } = require('../controllers/salaryController');
@@ -20,6 +21,8 @@ router.get('/:id/payslip', downloadPayslipPdf);
 
 // Admin management endpoints
 router.get('/all', authorize('admin'), getAllPayroll);
+// authorize('admin') also lets super_admin through; employees and managers get 403.
+router.get('/export', authorize('admin'), exportPayrollExcel);
 router.post('/', authorize('admin'), createSalaryRecord);
 router.put('/:id', authorize('admin'), updateSalaryRecord);
 

@@ -4,6 +4,8 @@ const OrgSettings = require('../models/OrgSettings');
 const { canManageEmployee } = require('../utils/teamScope');
 const { isAdminRole } = require('../utils/roles');
 const { buildPayslipPdf } = require('../utils/payslipPdf');
+const { buildPayrollWorkbook, MONTHS } = require('../utils/payrollSheet');
+const { officeNameById } = require('../utils/officeLocations');
 const {
   planAdvanceRecovery,
   getPendingAdvancesByUser,
@@ -70,37 +72,49 @@ const getMyPayslips = async (req, res) => {
 // @desc    Get company-wide payroll records (Admin only)
 // @route   GET /api/salaries/all
 // @access  Private (Admin only)
+// Payslips matching the payroll page's filters (month, year, status,
+// department, search). The list and the Excel export share it so the file
+// holds exactly what HR is looking at.
+const findPayrollRecords = async (filters, userFields) => {
+  const { month, year, department, search, paymentStatus } = filters;
+
+  const query = {};
+  if (month) query.month = parseInt(month, 10);
+  if (year) query.year = parseInt(year, 10);
+  if (paymentStatus && paymentStatus !== 'All') query.paymentStatus = paymentStatus;
+
+  let records = await Salary.find(query)
+    .populate('userId', userFields)
+    .sort({ year: -1, month: -1 });
+
+  // In-memory filter for populated fields
+  if (department && department !== 'All') {
+    records = records.filter(
+      (r) => r.userId && r.userId.department === department
+    );
+  }
+
+  if (search) {
+    const s = search.toLowerCase().trim();
+    records = records.filter(
+      (r) =>
+        r.userId &&
+        (r.userId.name.toLowerCase().includes(s) ||
+          r.userId.email.toLowerCase().includes(s) ||
+          r.userId.employeeId.toLowerCase().includes(s) ||
+          r.userId.designation.toLowerCase().includes(s))
+    );
+  }
+
+  return records;
+};
+
 const getAllPayroll = async (req, res) => {
   try {
-    const { month, year, department, search, paymentStatus } = req.query;
-
-    const query = {};
-    if (month) query.month = parseInt(month, 10);
-    if (year) query.year = parseInt(year, 10);
-    if (paymentStatus && paymentStatus !== 'All') query.paymentStatus = paymentStatus;
-
-    let records = await Salary.find(query)
-      .populate('userId', 'name email employeeId department designation avatar status')
-      .sort({ year: -1, month: -1 });
-
-    // In-memory filter for populated fields
-    if (department && department !== 'All') {
-      records = records.filter(
-        (r) => r.userId && r.userId.department === department
-      );
-    }
-
-    if (search) {
-      const s = search.toLowerCase().trim();
-      records = records.filter(
-        (r) =>
-          r.userId &&
-          (r.userId.name.toLowerCase().includes(s) ||
-            r.userId.email.toLowerCase().includes(s) ||
-            r.userId.employeeId.toLowerCase().includes(s) ||
-            r.userId.designation.toLowerCase().includes(s))
-      );
-    }
+    const records = await findPayrollRecords(
+      req.query,
+      'name email employeeId department designation avatar status'
+    );
 
     // Calculate payroll totals
     const totalDisbursed = records
@@ -129,6 +143,40 @@ const getAllPayroll = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to retrieve payroll records',
+      error: error.message,
+    });
+  }
+};
+
+// @desc    Download the filtered payroll as an Excel sheet
+// @route   GET /api/salaries/export
+// @access  Private (Admin and Super Admin only)
+const exportPayrollExcel = async (req, res) => {
+  try {
+    const records = await findPayrollRecords(
+      req.query,
+      'name email employeeId department designation officeLocationId bankDetails.bankName bankDetails.accountNumber bankDetails.ifscCode'
+    );
+    records.sort((a, b) => (a.userId?.name || '').localeCompare(b.userId?.name || ''));
+
+    const settings = await OrgSettings.getSettings();
+    const buffer = buildPayrollWorkbook(records, officeNameById(settings));
+
+    const month = parseInt(req.query.month, 10);
+    const period = month >= 1 && month <= 12
+      ? `${MONTHS[month - 1]}_${req.query.year || ''}`
+      : req.query.year || 'all';
+    res.setHeader(
+      'Content-Type',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    );
+    res.setHeader('Content-Disposition', `attachment; filename="Payroll_${period}.xlsx"`);
+    res.send(buffer);
+  } catch (error) {
+    console.error('Export Payroll Error:', error);
+    res.status(500).json({
+      success: false,
+      message: 'Failed to export payroll',
       error: error.message,
     });
   }
@@ -369,6 +417,7 @@ module.exports = {
   getMyPayslips,
   downloadPayslipPdf,
   getAllPayroll,
+  exportPayrollExcel,
   createSalaryRecord,
   updateSalaryRecord,
 };

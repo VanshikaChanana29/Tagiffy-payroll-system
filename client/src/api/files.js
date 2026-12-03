@@ -97,6 +97,22 @@ export const downloadIncentiveTemplate = async () => {
   window.URL.revokeObjectURL(blobUrl);
 };
 
+/** Downloads the payroll shown on the payroll page (same filters) as an Excel file. */
+export const downloadPayrollExcel = async (params, fileName) => {
+  const res = await api.get('/salaries/export', { params, responseType: 'blob' });
+
+  const blobUrl = window.URL.createObjectURL(
+    new Blob([res.data], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' })
+  );
+  const link = document.createElement('a');
+  link.href = blobUrl;
+  link.download = fileName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(blobUrl);
+};
+
 /** Uploads a filled-in incentive sheet (.xlsx/.xls/.csv) for one month. */
 export const uploadIncentiveSheet = (file, { month, year }) => {
   const form = new FormData();
