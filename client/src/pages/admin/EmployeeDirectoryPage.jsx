@@ -716,14 +716,30 @@ const EmployeeDirectoryPage = () => {
 
                     {/* Leave balance */}
                     <td className="px-6 py-4">
-                      <div className="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                      <div className="flex flex-col items-start gap-1 text-slate-600 dark:text-slate-300">
                         <span
-                          className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px]"
-                          title="Earned leave left this month / credited this month"
+                          className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[11px] whitespace-nowrap"
+                          title={
+                            emp.leaveBalance?.mode === 'annualEncash'
+                              ? 'Paid leave available now (carried forward) / credited so far this year'
+                              : 'Paid leave left this month / credited this month'
+                          }
                         >
-                          Earned: <strong className="text-emerald-600 dark:text-emerald-400">{emp.leaveBalance?.paid ?? 0}</strong>
-                          <span className="text-slate-400"> / {emp.leaveBalance?.credit ?? 0}</span>
+                          Paid: <strong className="text-emerald-600 dark:text-emerald-400">{emp.leaveBalance?.paid ?? 0}</strong>
+                          <span className="text-slate-400">
+                            {' '}/ {emp.leaveBalance?.credit ?? 0}
+                            {emp.leaveBalance?.mode === 'annualEncash' ? ' this yr' : ' this mo'}
+                          </span>
                         </span>
+                        {emp.leaveBalance?.casualPerMonth > 0 && (
+                          <span
+                            className="px-2 py-0.5 rounded bg-violet-50 dark:bg-violet-900/30 text-[11px] whitespace-nowrap"
+                            title="Casual/Sick leave left this month / credited this month (lapses at month end)"
+                          >
+                            CL/SL: <strong className="text-violet-600 dark:text-violet-400">{emp.leaveBalance?.casual ?? 0}</strong>
+                            <span className="text-slate-400"> / {emp.leaveBalance?.casualCredit ?? 0} this mo</span>
+                          </span>
+                        )}
                       </div>
                     </td>
 
