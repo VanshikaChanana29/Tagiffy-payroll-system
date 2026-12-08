@@ -44,6 +44,8 @@ const AllAttendancePage = () => {
   const [tracking, setTracking] = useState('all');
   const [search, setSearch] = useState('');
   const [records, setRecords] = useState([]);
+  // Who came in per department, across every department, for the quick buttons.
+  const [byDepartment, setByDepartment] = useState([]);
   const [stats, setStats] = useState({
     totalEmployees: 0,
     totalPresent: 0,
@@ -92,6 +94,7 @@ const AllAttendancePage = () => {
       const res = await api.get('/attendance/all', { params });
       if (res.data.success) {
         setRecords(res.data.records || []);
+        setByDepartment(res.data.byDepartment || []);
         if (res.data.stats) setStats(res.data.stats);
       }
     } catch (error) {
@@ -606,6 +609,45 @@ const AllAttendancePage = () => {
           );
         })}
       </div>
+
+      {/* One-click department view: who is in, per department */}
+      {byDepartment.length > 1 && (
+        <div className="flex flex-wrap gap-2">
+          {[
+            {
+              department: 'All',
+              label: 'All departments',
+              present: byDepartment.reduce((sum, d) => sum + d.present, 0),
+              total: byDepartment.reduce((sum, d) => sum + d.total, 0),
+            },
+            ...byDepartment.map((d) => ({ ...d, label: d.department })),
+          ].map((d) => {
+            const active = department === d.department;
+            return (
+              <button
+                key={d.department}
+                type="button"
+                onClick={() => setDepartment(d.department)}
+                title={`${d.present} of ${d.total} punched in`}
+                className={`px-3 py-1.5 rounded-full border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                  active
+                    ? 'bg-brand-600 border-brand-600 text-white'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-brand-400'
+                }`}
+              >
+                {d.label}
+                <span
+                  className={`px-1.5 rounded-full text-[11px] ${
+                    active ? 'bg-white/20' : 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {d.present}/{d.total}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Search & Filters */}
       <FilterBar

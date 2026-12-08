@@ -771,7 +771,8 @@ const getAllAttendance = async (req, res) => {
     const visibleIds = await getVisibleUserIds(req.user);
     const userQuery = { status: 'Active' };
     if (visibleIds !== null) userQuery._id = { $in: visibleIds };
-    if (department && department !== 'All') userQuery.department = department;
+    // Department is applied after the roll call is built, so the per-department
+    // counts below always cover every department.
 
     const orgSettings = await OrgSettings.getSettings();
     if (officeLocation && officeLocation !== 'All') {
@@ -879,6 +880,21 @@ const getAllAttendance = async (req, res) => {
       );
     }
 
+    // Who came in, per department, for the one-click department buttons.
+    const deptCounts = new Map();
+    records.forEach((r) => {
+      const name = r.userId?.department || 'No department';
+      const entry = deptCounts.get(name) || { department: name, total: 0, present: 0 };
+      entry.total += 1;
+      if (r.checkIn) entry.present += 1;
+      deptCounts.set(name, entry);
+    });
+    const byDepartment = [...deptCounts.values()].sort((a, b) => a.department.localeCompare(b.department));
+
+    if (department && department !== 'All') {
+      records = records.filter((r) => (r.userId?.department || 'No department') === department);
+    }
+
     // Punched-in rows first, then the rest grouped by status.
     const statusOrder = ['Present', 'Half-day', 'Leave', 'Not Punched In', 'Absent', 'Holiday', 'Weekly Off', 'Not Tracked', 'Upcoming'];
     records.sort((a, b) => {
@@ -919,6 +935,7 @@ const getAllAttendance = async (req, res) => {
       date: dateStr,
       count: records.length,
       stats,
+      byDepartment,
       records,
     });
   } catch (error) {
