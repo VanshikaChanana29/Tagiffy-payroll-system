@@ -35,6 +35,11 @@ const {
   reviewBankCorrection,
   updateBankDetailsByHr,
 } = require('../controllers/bankDetailsController');
+const {
+  getLeaveAdjustments,
+  createLeaveAdjustment,
+  deleteLeaveAdjustment,
+} = require('../controllers/leaveAdjustmentController');
 const { protect, authorize } = require('../middleware/auth');
 const { uploadDocument, uploadAvatar, uploadEmployeeSheet } = require('../middleware/upload');
 
@@ -78,6 +83,12 @@ router.route('/:id/documents')
   .post(uploadDocument, addUserDocument);
 
 router.put('/:id/salary', authorize('admin'), updateEmployeeSalary);
+
+// HR corrects an employee's leave balance (e.g. leave taken before the portal)
+router.route('/:id/leave-adjustments')
+  .get(authorize('admin'), getLeaveAdjustments)
+  .post(authorize('admin'), createLeaveAdjustment);
+router.delete('/:id/leave-adjustments/:adjustmentId', authorize('admin'), deleteLeaveAdjustment);
 
 // HR sets a new password when an employee forgets theirs
 router.put('/:id/password', authorize('admin'), resetEmployeePassword);

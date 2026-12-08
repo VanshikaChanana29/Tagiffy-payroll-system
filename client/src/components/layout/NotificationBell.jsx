@@ -12,6 +12,7 @@ const ICONS_BY_TYPE = {
   leave_approved: CalendarClock,
   leave_rejected: CalendarClock,
   leave_cancelled: CalendarClock,
+  leave_balance_adjusted: CalendarClock,
   regularization_requested: ClipboardCheck,
   regularization_approved: ClipboardCheck,
   regularization_rejected: ClipboardCheck,

@@ -50,6 +50,7 @@ import BankDetailsCard from '../../components/profile/BankDetailsCard';
 import SalaryCard from '../../components/profile/SalaryCard';
 import { localMonthKey, nextMonthKey, monthLabel } from '../../utils/salaryTimeline';
 import { formatHours } from '../../utils/formatHours';
+import LeaveBalanceAdjustments from '../../components/leave/LeaveBalanceAdjustments';
 
 const inr = (n) => '₹' + Math.round(Number(n) || 0).toLocaleString('en-IN');
 
@@ -1512,16 +1513,41 @@ const EmployeeContextView = () => {
               </p>
             </div>
 
-            <div className="p-5 rounded-xl bg-brand-500/10 dark:bg-brand-950/40 border border-brand-500/30 space-y-1">
-              <span className="text-xs font-bold uppercase text-brand-800 dark:text-brand-300">
-                Unpaid Leave
-              </span>
-              <div className="text-2xl font-black text-brand-700 dark:text-brand-200">
-                {leaveData.balance?.unpaid ?? 0} Days Taken
+            {(leaveData.balance?.casualPerMonth ?? 0) > 0 ? (
+              <div className="p-5 rounded-xl bg-violet-500/10 dark:bg-violet-950/40 border border-violet-500/30 space-y-1">
+                <span className="text-xs font-bold uppercase text-violet-800 dark:text-violet-300">
+                  Casual/Sick · This Month
+                </span>
+                <div className="text-2xl font-black text-violet-700 dark:text-violet-200">
+                  {leaveData.balance?.casual ?? 0} Days Remaining
+                </div>
+                <p className="text-xs text-violet-600 dark:text-violet-400">
+                  {leaveData.balance?.casualUsed ?? 0} taken
+                  {leaveData.balance?.casualPending ? ` · ${leaveData.balance.casualPending} pending` : ''} · lapses at month end
+                </p>
               </div>
-              <p className="text-xs text-brand-600 dark:text-brand-400">Deducted from monthly payroll</p>
-            </div>
+            ) : (
+              <div className="p-5 rounded-xl bg-brand-500/10 dark:bg-brand-950/40 border border-brand-500/30 space-y-1">
+                <span className="text-xs font-bold uppercase text-brand-800 dark:text-brand-300">
+                  Unpaid Leave
+                </span>
+                <div className="text-2xl font-black text-brand-700 dark:text-brand-200">
+                  {leaveData.balance?.unpaid ?? 0} Days Taken
+                </div>
+                <p className="text-xs text-brand-600 dark:text-brand-400">Deducted from monthly payroll</p>
+              </div>
+            )}
           </div>
+
+          <LeaveBalanceAdjustments
+            employee={emp}
+            balance={leaveData.balance}
+            onBalanceChange={(updated) => {
+              if (!updated) return;
+              setLeaveData((prev) => ({ ...prev, balance: updated }));
+              updateInspectedEmployee?.({ leaveBalance: updated });
+            }}
+          />
 
           {/* Submitted Applications List */}
           <div className="rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-6 shadow-sm space-y-4">

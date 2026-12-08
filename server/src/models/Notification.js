@@ -5,6 +5,7 @@ const NOTIFICATION_TYPES = [
   'leave_approved',
   'leave_rejected',
   'leave_cancelled',
+  'leave_balance_adjusted',
   'regularization_requested',
   'regularization_approved',
   'regularization_rejected',

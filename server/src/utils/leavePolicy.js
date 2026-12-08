@@ -16,6 +16,10 @@
  * department's casualPerMonth rate (0 = not offered) and always lapses at
  * month end. It is never encashed.
  *
+ * HR can correct a balance by hand (LeaveAdjustment): the correction's days are
+ * added to the credit of the month it was made in, so they follow the same
+ * rules as that month's credit.
+ *
  * Nothing is stored as a running balance. Balances are always computed from
  * the credits and the leaves themselves (pending + approved), so a new month or
  * year simply starts from the credit again, approving can never double-deduct,
@@ -24,6 +28,7 @@
 const { format, parseISO, startOfMonth, endOfMonth, addMonths } = require('date-fns');
 const Leave = require('../models/Leave');
 const Department = require('../models/Department');
+const LeaveAdjustment = require('../models/LeaveAdjustment');
 const OrgSettings = require('../models/OrgSettings');
 const { countWorkingDays } = require('./attendanceRules');
 
@@ -97,16 +102,46 @@ const paysOutMonthly = (user, month, ctx) => {
   return leaveModeFor(user, ctx) === 'monthlyEncash' && !!from && month >= from;
 };
 
-/** What one employee is credited for one month, honouring their joining date. */
+const adjustmentKey = (userId, leaveType, month) => `${userId}|${leaveType}|${month}`;
+
+/**
+ * Returns a copy of `ctx` that also knows the HR corrections of the given users
+ * in the given months. Every function that computes balances calls this, so a
+ * ctx passed in from outside never needs it.
+ */
+const withAdjustments = async (ctx, userIds, months) => {
+  const adjustments = new Map();
+  if (userIds.length && months.length) {
+    const rows = await LeaveAdjustment.find({
+      userId: { $in: userIds },
+      month: { $in: [...new Set(months)] },
+    }).select('userId leaveType month days');
+    rows.forEach((r) => {
+      const key = adjustmentKey(r.userId.toString(), r.leaveType, r.month);
+      adjustments.set(key, (adjustments.get(key) || 0) + r.days);
+    });
+  }
+  return { ...ctx, adjustments };
+};
+
+const adjustmentFor = (user, month, ctx, leaveType) =>
+  ctx.adjustments?.get(adjustmentKey(user._id.toString(), leaveType, month)) || 0;
+
+/**
+ * What one employee is credited for one month, honouring their joining date,
+ * plus any HR correction made in that month. May be negative when HR lowered a
+ * yearly balance below this month's credit.
+ */
 const creditForMonth = (user, month, ctx, leaveType = 'Paid') => {
+  const adjustment = adjustmentFor(user, month, ctx, leaveType);
   const rate = leaveType === 'Casual' ? casualPerMonthFor(user, ctx) : earnedPerMonthFor(user, ctx);
-  if (!user.joiningDate) return rate;
+  if (!user.joiningDate) return rate + adjustment;
 
   const joining = new Date(user.joiningDate);
   const joiningMonth = monthKey(joining);
-  if (month < joiningMonth) return 0;
-  if (month === joiningMonth && joining.getDate() > JOINING_CUTOFF_DAY) return 0;
-  return rate;
+  if (month < joiningMonth) return adjustment;
+  if (month === joiningMonth && joining.getDate() > JOINING_CUTOFF_DAY) return adjustment;
+  return rate + adjustment;
 };
 
 /** Splits a leave range into working days per month, e.g. a request over a month end. */
@@ -256,12 +291,12 @@ const buildBalance = (user, month, paidUsage, casualUsage, ctx) => {
     mode,
     earnedPerMonth: rate,
     rateSource: source,
-    credit,
+    credit: Math.max(0, credit),
     used,
     pending,
     paid: availableIn(user, month, paidByMonth, ctx, 'Paid'),
     casualPerMonth: casualPerMonthFor(user, ctx),
-    casualCredit,
+    casualCredit: Math.max(0, casualCredit),
     casualUsed: casualEntry.approved,
     casualPending: casualEntry.pending,
     casual: availableIn(user, month, casualByMonth, ctx, 'Casual'),
@@ -281,8 +316,8 @@ const loadBalanceUsage = async (userIds, month) => {
 
 /** This month's leave balance for one user. */
 const getLeaveBalance = async (user, ctx = null) => {
-  const policy = ctx || (await loadPolicyContext());
   const month = currentMonthKey();
+  const policy = await withAdjustments(ctx || (await loadPolicyContext()), [user._id], yearMonths(month.slice(0, 4)));
   const { paidUsage, casualUsage } = await loadBalanceUsage([user._id], month);
   return buildBalance(user, month, paidUsage, casualUsage, policy);
 };
@@ -293,8 +328,12 @@ const getLeaveBalance = async (user, ctx = null) => {
  */
 const withLeaveBalances = async (users) => {
   if (!users.length) return [];
-  const ctx = await loadPolicyContext();
   const month = currentMonthKey();
+  const ctx = await withAdjustments(
+    await loadPolicyContext(),
+    users.map((u) => u._id),
+    yearMonths(month.slice(0, 4))
+  );
   const { paidUsage, casualUsage } = await loadBalanceUsage(users.map((u) => u._id), month);
 
   return users.map((u) => {
@@ -316,10 +355,10 @@ const allocateLeave = async (
   monthlyDays,
   { leaveType = 'Paid', excludeLeaveId = null, ctx = null } = {}
 ) => {
-  const policy = ctx || (await loadPolicyContext());
   const requested = [...monthlyDays].sort((a, b) => a.month.localeCompare(b.month));
   const months =
     leaveType === 'Paid' ? monthsOfYears(requested.map((m) => m.month)) : requested.map((m) => m.month);
+  const policy = await withAdjustments(ctx || (await loadPolicyContext()), [user._id], months);
   const usage = await getUsage([user._id], months, { leaveType, excludeLeaveId });
   const uid = user._id.toString();
   if (!usage.has(uid)) usage.set(uid, new Map());
@@ -358,10 +397,11 @@ const allocateEarned = (user, monthlyDays, opts = {}) =>
  * employees whose department encashes get an entry.
  */
 const getEncashableDays = async (users, year, ctx = null) => {
-  const policy = ctx || (await loadPolicyContext());
-  const eligible = users.filter((u) => leaveModeFor(u, policy) === 'annualEncash');
+  const base = ctx || (await loadPolicyContext());
+  const eligible = users.filter((u) => leaveModeFor(u, base) === 'annualEncash');
   const result = new Map();
   if (!eligible.length) return result;
+  const policy = await withAdjustments(base, eligible.map((u) => u._id), yearMonths(year));
 
   const usage = await getUsage(eligible.map((u) => u._id), yearMonths(year), { leaveType: 'Paid' });
   eligible.forEach((u) => {
@@ -385,9 +425,10 @@ const getPayrollEncashment = async (users, year, month, ctx = null) => {
   if (!monthly.length) return result;
 
   const usage = await getUsage(monthly.map((u) => u._id), [key], { leaveType: 'Paid' });
+  const monthlyPolicy = await withAdjustments(policy, monthly.map((u) => u._id), [key]);
   monthly.forEach((u) => {
     const uid = u._id.toString();
-    result.set(uid, availableIn(u, key, usage.get(uid), policy, 'Paid'));
+    result.set(uid, availableIn(u, key, usage.get(uid), monthlyPolicy, 'Paid'));
   });
   return result;
 };
@@ -460,6 +501,7 @@ module.exports = {
   casualPerMonthFor,
   leaveModeFor,
   splitWorkingDaysByMonth,
+  currentMonthKey,
   getLeaveBalance,
   withLeaveBalances,
   allocateLeave,
